@@ -115,7 +115,9 @@ func (g *GrpcAdapter) Submit(ctx context.Context, domain, stream, kind string, e
 
 	cfg := &submitConfig{}
 	for _, opt := range opts {
-		opt.apply(cfg)
+		if opt != nil {
+			opt.apply(cfg)
+		}
 	}
 
 	submitIn := &ipc.SubmitIn{

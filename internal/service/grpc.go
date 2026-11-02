@@ -322,6 +322,9 @@ func (g *grpcPort) Serve(ctx context.Context) error {
 		consumerStore: g.consumerStore,
 		bus:           g.bus,
 	})
+	ipc.RegisterAdminServer(service, &grpcAdmin{
+		core: g.core,
+	})
 
 	// Register ViewProjection services
 	if g.pool != nil {

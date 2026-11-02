@@ -59,6 +59,16 @@ service ConsumerLock {
   rpc WaitForLock(WaitForLockRequest) returns (stream LockGranted);
 }
 
+/**
+ * Admin is a service for administrative operations on domains and streams.
+ */
+service Admin {
+  // DeleteDomain deletes an entire domain and all its dependent data.
+  rpc DeleteDomain(DeleteDomainRequest) returns (DeleteDomainResponse);
+  // DeleteStream deletes a single stream and all its dependent data.
+  rpc DeleteStream(DeleteStreamRequest) returns (DeleteStreamResponse);
+}
+
 message CreateStreamIn {
   DomainStream target = 1;
 }
@@ -455,4 +465,48 @@ message KeepAliveLockStatus {
 
 message KeepAliveReleaseAck {
   bool ok = 1;
+}
+
+/**
+ * DeleteStatus represents the outcome of a deletion operation.
+ */
+enum DeleteStatus {
+  DELETE_STATUS_UNSPECIFIED = 0;
+  DELETED = 1;
+  DRY_RUN = 2;
+  NOT_FOUND = 3;
+}
+
+/**
+ * DeleteDomainRequest requests deletion of an entire domain.
+ */
+message DeleteDomainRequest {
+  string domain = 1;
+  bool dry_run = 2;
+}
+
+/**
+ * DeleteDomainResponse reports the result of a domain deletion.
+ */
+message DeleteDomainResponse {
+  DeleteStatus status = 1;
+  int64 streams_deleted = 2;
+  int64 events_deleted = 3;
+}
+
+/**
+ * DeleteStreamRequest requests deletion of a single stream.
+ */
+message DeleteStreamRequest {
+  string domain = 1;
+  string stream = 2;
+  bool dry_run = 3;
+}
+
+/**
+ * DeleteStreamResponse reports the result of a stream deletion.
+ */
+message DeleteStreamResponse {
+  DeleteStatus status = 1;
+  int64 events_deleted = 2;
 }

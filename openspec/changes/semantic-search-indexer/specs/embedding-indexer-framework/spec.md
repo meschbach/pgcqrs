@@ -1,11 +1,16 @@
 ## ADDED Requirements
 
 ### Requirement: Plugin can declare event interest
-The plugin SHALL provide a specification of which events it wants to process, including which domains and which event kinds.
+The plugin SHALL provide a specification of which events it wants to process, including which domains and which event kinds. Kind interest SHALL select which events are dispatched to the plugin. Domain interest SHALL act as a guard: when a non-empty domain list is declared, events from partitions outside the list SHALL NOT be dispatched; an empty list SHALL match every domain the pump serves. The framework SHALL NOT spawn pumps across domains itself.
 
 #### Scenario: Plugin declares interest in specific kinds
 - **WHEN** a plugin specifies interest in domain "incidents", kind "IncidentCreated"
 - **THEN** the framework only invokes HandleEvent for events matching those criteria
+
+#### Scenario: Domain guard skips undeclared domains
+- **GIVEN** a plugin declaring interest in domain "incidents" only
+- **WHEN** the host runs a pump for the same plugin on a "billing" partition
+- **THEN** HandleEvent is not invoked for "billing" events
 
 ### Requirement: Plugin receives events in order
 The framework SHALL deliver events to the plugin in the order they were stored in the stream, one at a time.
@@ -16,38 +21,60 @@ The framework SHALL deliver events to the plugin in the order they were stored i
 - **THEN** HandleEvent is called in order for events 100, 101, 102
 
 ### Requirement: Plugin provides pre-computed vectors
-The plugin SHALL invoke its own encoder and provide the resulting vector in each EmbedAction. The framework SHALL NOT embed text during indexing. The framework SHALL NOT validate vector length. The EmbedAction SHALL include an `Encoder` name field for journaling purposes.
+The plugin SHALL invoke its own encoder and provide the resulting vector in each EmbedAction. The framework SHALL NOT embed text during indexing. The framework SHALL NOT validate the vector against an encoder's declared dimension. The EmbedAction SHALL include an `Encoder` name field for journaling purposes.
 
 #### Scenario: Plugin provides vector in AppendEmbedding
 - **WHEN** HandleEvent returns AppendEmbedding with encoder="bge-small", identity="incident-42", vector=[0.12, -0.34, ...], text="critical failure in auth", metadata={"severity":"high"}
 - **THEN** the framework stores the vector row linked to the identity and journals the encoder name
 
-#### Scenario: Framework does not validate vector length
-- **WHEN** HandleEvent returns AppendEmbedding with a vector of any length
-- **THEN** the framework writes to the dimension table matching the vector length without validation
+#### Scenario: Framework does not validate vector against a declared encoder dimension
+- **WHEN** HandleEvent returns AppendEmbedding with a vector whose length matches one of the dimension tables
+- **THEN** the framework writes to the dimension table matching the vector length without validating it against any encoder-declared dimension
 
-### Requirement: Plugin can append an embedding
-The plugin SHALL be able to return an AppendEmbedding action, which adds a new vector for the given identity without affecting existing vectors for that identity.
+#### Scenario: Unsupported vector length fails the write
+- **WHEN** HandleEvent returns AppendEmbedding with a vector length for which no dimension table exists
+- **THEN** the store write fails with a clear error (a schema constraint, not a framework validation)
 
-#### Scenario: Plugin appends embedding for entity
+### Requirement: Consistency model is uniform with the views framework
+The vector store SHALL follow the views framework's current-state model: exactly one current embedding per identity (per index and encoder), writes SHALL be atomic and latest-wins, deletes SHALL remove rows immediately, and each stored embedding SHALL record the event ID that produced it (the mutation version). There SHALL be no version history, tombstones, or background vacuum.
+
+#### Scenario: Latest write wins
+- **GIVEN** identity "incident-42" has an embedding under encoder "bge-small"
+- **WHEN** a later event produces a new embedding for the same identity and encoder
+- **THEN** the new embedding is the only one visible to subsequent searches
+
+#### Scenario: Replay is idempotent
+- **GIVEN** the pump re-delivers an event after a restart
+- **WHEN** the plugin returns the same embedding actions for that event
+- **THEN** the store's visible state is unchanged (latest-wins upsert of identical content)
+
+### Requirement: Plugin can set an embedding for an identity
+The plugin SHALL be able to return an AppendEmbedding action, which sets the embedding for the given identity, atomically overwriting any existing embedding for that identity within the same index and encoder.
+
+#### Scenario: Plugin appends embedding for a new identity
 - **WHEN** HandleEvent returns AppendEmbedding with encoder="bge-small", identity="incident-42", vector=[...], text="critical failure in auth", metadata={"severity":"high"}
-- **THEN** the framework stores a new vector row linked to the identity
+- **THEN** the framework stores the vector row linked to the identity, tagged with the originating event ID
+
+#### Scenario: Plugin appends an embedding for an existing identity
+- **GIVEN** identity "incident-42" already has an embedding under encoder "bge-small"
+- **WHEN** HandleEvent returns a new AppendEmbedding for the same identity and encoder
+- **THEN** the previous embedding is atomically replaced by the new one
 
 ### Requirement: Plugin can replace embeddings for an identity
-The plugin SHALL be able to return a ReplaceEmbeddings action, which removes all existing vectors for the given identity and inserts new ones.
+The plugin SHALL be able to return a ReplaceEmbeddings action, which atomically removes any existing embedding for the given identity and stores the new one. Under the single-current-embedding model this converges with AppendEmbedding for existing identities.
 
-#### Scenario: Plugin replaces all embeddings for entity
-- **GIVEN** identity "incident-42" has 3 existing vectors
+#### Scenario: Plugin replaces the embedding for an entity
+- **GIVEN** identity "incident-42" has an existing embedding under encoder "bge-small"
 - **WHEN** HandleEvent returns ReplaceEmbeddings with identity="incident-42", vector=[...], text="updated description"
-- **THEN** the framework removes all 3 previous vectors and stores 1 new vector
+- **THEN** the previous embedding is removed and the new one is stored, atomically
 
 ### Requirement: Plugin can delete embeddings for an identity
-The plugin SHALL be able to return a DeleteEmbeddings action, which removes all existing vectors for the given identity.
+The plugin SHALL be able to return a DeleteEmbeddings action, which removes the embedding for the given identity immediately — no tombstone, matching the views framework's delete semantics.
 
-#### Scenario: Plugin deletes all embeddings for entity
-- **GIVEN** identity "incident-42" has 2 existing vectors
+#### Scenario: Plugin deletes the embedding for an entity
+- **GIVEN** identity "incident-42" has an existing embedding under encoder "bge-small"
 - **WHEN** HandleEvent returns DeleteEmbeddings with identity="incident-42"
-- **THEN** the framework removes all vectors for identity "incident-42"
+- **THEN** the framework removes the embedding for identity "incident-42"; subsequent searches do not return it
 
 ### Requirement: Framework owns database schema via migrations
 The framework SHALL own the VectorChord database schema. Migrations SHALL be embedded in the framework binary and applied via `golang-migrate`. The user SHALL NOT create DDL manually. Down migrations SHALL unwind everything (drop tables, indexes, extensions).
@@ -103,36 +130,45 @@ An indexer instance SHALL support multiple encoders concurrently. Each EmbedActi
 - **THEN** the framework writes to `embedded_vectors_384` for the first action and `embedded_vectors_1024` for the second
 
 ### Requirement: Index is implicit (created on first write)
-No validation or pre-creation of indexes is required. The index "exists" once data is written to the vector store. Search works once there is something to search.
+No validation or pre-creation of indexes SHALL be required by the framework. The index SHALL exist once data is written to the vector store. Search SHALL work once there is something to search.
 
 #### Scenario: First write creates the index implicitly
 - **WHEN** the framework writes the first embedding for a new index
 - **THEN** rows appear in `indexes`, `encoders`, `index_encoders`, and the appropriate dimension tables
 
 ### Requirement: Consumer locks prevent duplicate pumps
-The consumer name SHALL encode the full `{domain, stream, index}` triple. The consumer lock mechanism SHALL prevent multiple pump instances from processing the same index concurrently.
+The consumer name SHALL be derived deterministically by the framework from the `{domain, stream, index}` triple, so that multiple instances of the same index resolve to the same lock partition, and the consumer lock mechanism SHALL prevent them from processing concurrently. The holder identity SHALL be provided by the caller when available (e.g., pod name) or randomly generated by the framework otherwise; it labels the lock holder for observability and SHALL NOT affect the lock partition.
 
 #### Scenario: Lock prevents duplicate processing
-- **GIVEN** Pump A holds the lock for consumer "idx-prod.events.semantic"
+- **GIVEN** Pump A holds the lock for consumer "embedding-prod.events.semantic"
 - **WHEN** Pump B tries to acquire the same consumer
 - **THEN** the lock acquisition is denied
 
+#### Scenario: Restarts resume the same partition
+- **GIVEN** an indexer for domain "prod", stream "events", index "semantic" held by holder "pod-a" and then restarted as "pod-b"
+- **WHEN** the new instance starts
+- **THEN** it resolves the same consumer name and resumes from the same stored consumer position
+
+#### Scenario: Holder defaults to a generated identity
+- **WHEN** the caller creates a pump without supplying a holder identity
+- **THEN** the framework generates a random instance identity for the holder label; the consumer name is unaffected
+
 ### Requirement: Indexer acquires lock before consuming events
-The framework SHALL acquire a consumer lock (via pgcqrs TryAcquire) before beginning event consumption and SHALL maintain the lock throughout processing via heartbeats (via NewKeepAlive).
+The framework SHALL acquire a consumer lock (via the shared pump's `WaitForLock`) before beginning event consumption and SHALL maintain the lock throughout processing via heartbeats on the returned lock handle.
 
 #### Scenario: Indexer acquires lock on startup
-- **WHEN** the framework starts for consumer "idx-prod.events.semantic", domain "prod", stream "events"
-- **THEN** it calls TryAcquire on pgcqrs and only begins processing if the lock is acquired
+- **WHEN** the framework starts for consumer "embedding-prod.events.semantic", domain "prod", stream "events"
+- **THEN** it calls WaitForLock on pgcqrs and only begins processing once the lock is granted (with the stored consumer position and heartbeat interval)
 
-#### Scenario: Indexer opens heartbeater after lock acquisition
-- **GIVEN** the framework has acquired the lock via TryAcquire
-- **WHEN** the framework calls NewKeepAlive
-- **THEN** it receives a Lock handle for heartbeating and releases the lock on shutdown
+#### Scenario: Indexer heartbeats the granted lock
+- **GIVEN** the framework has been granted the lock via WaitForLock
+- **WHEN** the pump is processing events or idly watching
+- **THEN** it heartbeats the lock handle (piggybacking position) and releases the lock on shutdown
 
 #### Scenario: Indexer stops processing on lock loss
-- **GIVEN** the framework holds a lock via KeepAlive stream
-- **WHEN** the server responds with locked=false, reason="stolen"
-- **THEN** the framework stops event processing and returns error to caller
+- **GIVEN** the framework holds a granted lock
+- **WHEN** heartbeating the lock fails (the lock is lost or stolen)
+- **THEN** the framework stops event processing and surfaces the failure per the pump's state machine
 
 ### Requirement: Indexer advances position after each event
 The framework SHALL advance the consumer position immediately after each event is processed, including the vector store write.
@@ -148,12 +184,17 @@ The framework SHALL advance the consumer position immediately after each event i
 - **THEN** the heartbeat includes position=250
 
 ### Requirement: Plugin errors stop processing
-The framework SHALL stop processing and return the error to the caller when the plugin returns an error from HandleEvent.
+The framework SHALL stop event processing when the plugin returns an error from HandleEvent. Recoverable errors (per the shared pump's handler-error semantics) SHALL release the lock, back off, and resume from the stored position; non-recoverable errors SHALL fail the pump and return the error to the caller. The framework SHALL NOT skip the failed event.
 
-#### Scenario: Plugin error stops processing
+#### Scenario: Non-recoverable plugin error fails the pump
 - **GIVEN** the framework is processing event ID 100
-- **WHEN** HandleEvent returns an error
+- **WHEN** HandleEvent returns a non-recoverable error
 - **THEN** the framework stops event processing and returns the error to the caller
+
+#### Scenario: Recoverable plugin error resumes from position
+- **GIVEN** the framework is processing event ID 100
+- **WHEN** HandleEvent returns a recoverable error
+- **THEN** the framework releases the lock, backs off, re-acquires, and resumes from the stored position (event ID 100 is re-delivered, not skipped)
 
 ### Requirement: Plugin provides query embedding for search
 The plugin SHALL implement an `EmbedQuery(ctx, text, encoderName)` method that embeds search query text using the specified encoder. The search handler SHALL call this method to embed queries. The framework SHALL NOT have a separate encoder registry for search.
@@ -181,7 +222,7 @@ The search request SHALL include `encoder` and `dimension` parameters. The searc
 - **THEN** the service returns an error indicating the encoder is not registered
 
 ### Requirement: Search returns matching events
-The search service SHALL accept a free-text query, embed it using the plugin, perform a vector similarity search, and return results including event IDs and plugin-provided metadata.
+The search service SHALL accept a free-text query, embed it using the plugin, perform a vector similarity search, and return results including event IDs and plugin-provided metadata. The event_id SHALL be the event that produced the embedding (the stored mutation version, uniform with the views framework's entity version).
 
 #### Scenario: Search returns top matches
 - **WHEN** a client searches with query="authentication failure", encoder="bge-small", dimension=384, top_k=5
@@ -192,8 +233,8 @@ The search service SHALL accept a free-text query, embed it using the plugin, pe
 - **THEN** results are filtered to only include vectors whose metadata matches the predicates
 
 ### Requirement: Search lag is reported
-The search response SHALL include information about how current the index is relative to the stream, specifically the last processed event ID and the last known stream event ID.
+The search response SHALL include the index's last processed event ID (the consumer position), uniform with the views framework's projection version. Clients use it to judge staleness relative to their own knowledge of the stream.
 
-#### Scenario: Search reports current lag
+#### Scenario: Search reports the indexed position
 - **WHEN** a client calls Search
-- **THEN** the response includes lastIndexedEventID and optional hint about staleness
+- **THEN** the response includes lastIndexedEventID (the consumer position at query time)

@@ -5,10 +5,10 @@ schema: spec-driven
 artifacts:
   proposal:
     status: done
-    updated: "2026-07-11"
+    updated: "2026-11-19"
   design:
     status: done
-    updated: "2026-07-11"
+    updated: "2026-11-19"
   tasks:
     status: done
-    updated: "2026-07-11"
+    updated: "2026-11-19"

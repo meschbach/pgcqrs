@@ -2,7 +2,7 @@
 
 The pgcqrs project provides JSON event storage with multi-tenancy and query-by-structure (kind, property equality, JSON subset). There is no semantic search capability. External tools would like to index event content for free-text similarity search.
 
-The consumer position tracking system already exists. A separate change (`consumer-locks`) adds durable distributed locks with heartbeat+position piggyback. This framework is the primary consumer of those locks.
+The consumer position tracking and consumer locks systems have shipped (archived changes `consumer-position-tracking`, `consumer-locks`, and `pump-resilience`). The shared `pkg/indexer` foundation now provides a generic `Pump[L]` — lock acquisition via `Wire[L].WaitForLock`, replay-to-live event streaming via `query2.Watch`, position heartbeating, a state machine with notifications, backoff, and handler-error recoverability semantics. The view-projection framework (`pkg/indexer/views`) already rides on it. This framework builds on the same foundation rather than reimplementing a consumer loop.
 
 VectorChord is a PostgreSQL extension for vector search. It requires its own PostgreSQL instance (separate from pgcqrs) with the `vchord` extension installed. The framework targets this separate database for vector storage.
 
@@ -12,7 +12,7 @@ VectorChord is a PostgreSQL extension for vector search. It requires its own Pos
 - Go library at `pkg/indexer/embedding` for building embedding indexers
 - Plugin interface: users implement `Plugin` with `HandleEvent(event) → []EmbedAction`
 - Plugins provide pre-computed vectors (framework does not embed text during indexing)
-- Consumer loop: connects via gRPC, acquires lock, watches/streams events, calls plugin
+- Consumer loop: rides on the shared `indexer.Pump[L]`; an embedding `Indexer` adapter builds a `query2.Query` from the plugin specification, dispatches each event to the plugin, and applies the returned actions to the store
 - Framework-owned database schema via embedded SQL migrations (golang-migrate pattern)
 - Vector store: PostgreSQL + VectorChord, shared database across multiple indexer instances
 - Normalized schema: `indexes`, `encoders`, `index_encoders` join table, dimension tables
@@ -23,13 +23,21 @@ VectorChord is a PostgreSQL extension for vector search. It requires its own Pos
 - Example binary showing the full flow
 
 **Non-Goals:**
+
 - Not a replacement for pgcqrs's built-in query system
 - No HTTP endpoints (gRPC only)
 - No web UI or dashboard
 - No runtime DDL (all schema changes via migrations)
-- No vector length validation (framework trusts plugin-provided vectors)
+- No reimplementation of the consumer loop: lock acquisition, heartbeating, watch/replay, and retry semantics are inherited from the shared `pkg/indexer` pump
+- No validation of vectors against an encoder's declared dimension (the framework trusts plugin-provided vectors; the physical schema constrains which dimension tables exist)
 
 ## Decisions
+
+**Decision: Rebuild the consumer loop on the shared pump foundation**
+An early stub of this framework (`pkg/indexer/embedding/pump.go`) sketched a bespoke consumer loop predating the generic pump. That stub is superseded: the embedding framework implements the `indexer.Indexer` interface (`Query() *query2.Query`) — the same pattern as `views.Indexer` — registering query2 handlers from the plugin specification, dispatching each event to `plugin.HandleEvent`, and applying returned actions to the vector store. Lock acquisition (`Wire[L].WaitForLock`), position resume and dedup, heartbeating, backoff, the state machine, and lock-loss handling are all inherited from `indexer.Pump[L]` rather than reimplemented here.
+
+**Decision: Specification kinds drive the query; domains are a dispatch guard**
+`Specification.Kinds` selects which events reach the plugin: the Indexer adapter registers query2 handlers for exactly the declared kinds. `Specification.Domains` is a guard, not a fan-out: the pump is inherently scoped to one `(domain, stream)` partition, so when a plugin declares a non-empty domain list the adapter skips (does not dispatch) events from partitions outside that list — protecting a plugin from being wired to a partition it did not ask for. An empty list means every domain the host runs the pump for. The framework never spawns pumps across domains itself; the host's binary decides which partitions to run.
 
 **Decision: Framework is a Go library, not a gRPC service**
 The user compiles the framework into their binary with their plugin. The framework optionally serves a gRPC search endpoint. This avoids needing a plugin protocol while keeping the door open for language-agnostic search clients.
@@ -40,11 +48,14 @@ The `HandleEvent` callback receives one event at a time in order. The plugin mai
 **Decision: Plugin provides pre-computed vectors**
 The plugin is responsible for invoking its own encoder and providing the vector in `EmbedAction`. The framework does not embed text during indexing. The plugin includes an `Encoder` name field in each action for journaling purposes. This keeps encoding logic in the plugin where it belongs, while the framework journals which encoder produced which embeddings.
 
-**Decision: Framework does not validate vector length**
-The framework does not validate that the vector length matches the encoder's expected dimension. The plugin is trusted to provide correct vectors. If the vector length does not match a supported dimension table (384, 768, 1024, 2560, 4096), the framework writes to the table matching the vector length. This keeps the framework simple and avoids false validation errors.
+**Decision: Framework does not validate vector length against an encoder's declared dimension**
+The framework does not validate that the vector length matches any encoder's declared dimension; the plugin is trusted to provide correct vectors. The physical schema constrains what can be stored: dimension tables exist for 384, 768, 1024, 2560, and 4096, and the framework writes to the table matching the vector length. A vector whose length has no dimension table fails the store write with a clear error — this is a schema constraint surfacing, not a framework-level validation.
 
 **Decision: EmbedAction types are separate messages (Append, Replace, Delete)**
-Each action type has distinct semantics. Append adds a new embedding. Replace deletes all embeddings for the identity then inserts new ones. Delete removes all embeddings for the identity. This gives the plugin precise control over the vector lifecycle.
+The plugin API keeps three action types, but under the single-current-embedding model their store semantics converge: Append upserts the embedding for the identity (atomically overwriting any existing one); Replace atomically removes the existing embedding and inserts the new one (equivalent to Append for existing identities); Delete removes the embedding immediately. The store enforces one current embedding per (index, encoder, identity) — the plugin controls *what* is current, the schema enforces *that only one thing is*.
+
+**Decision: Consistency model is uniform with the views framework**
+The vector store follows the views framework's current-state model rather than a version-history model: exactly one current embedding per (index, encoder, identity), atomic latest-wins writes, immediate deletes (no tombstones), and no background vacuum. Each stored embedding records the event ID that produced it — the mutation version, analogous to `views.Entity.Version` — and search results carry it. The search response reports the consumer position (`last_indexed_event_id`, via the transport's `GetPosition`) — analogous to the views projection version. Clients judge staleness from these, exactly as views clients do with `After`/`version` awareness. An earlier sketch of this design considered versioned rows with a retention horizon (tombstones, as-of reads, a vacuum job pruning by age or count); it was rejected in favor of uniformity with the shipped, specced views semantics. Deeper read constraints (an `After`/`UntilVersion` analog on search) can follow the views pattern if a concrete use case demands them; they are not part of this change.
 
 **Decision: Framework owns the schema via embedded SQL migrations**
 The framework owns the VectorChord database schema. Migrations are embedded in the framework binary using `//go:embed` and applied via `golang-migrate` (matching the pgcqrs migrator pattern). The user does not create DDL manually. Down migrations unwind everything (drop tables, indexes, extensions).
@@ -62,7 +73,10 @@ The `encoders` table stores only `id`, `name`, and `created_at`. No dimension co
 No validation or pre-creation of indexes. The index "exists" once data is written to the vector store. Search works once there is something to search. The normalized tables handle partitioning naturally via foreign keys.
 
 **Decision: Consumer locks prevent duplicate pumps**
-The consumer name encodes the full `{domain, stream, index}` triple. The consumer lock mechanism prevents multiple pump instances from processing the same index concurrently. This ensures exactly-once processing per index.
+The consumer name — the lock partition and position key — is derived deterministically by the framework from the `{domain, stream, index}` triple (e.g. an encoding like `embedding-{domain}.{stream}.{index}`; the index segment may be slug-prefixed for readability). Two instances of the same index on the same partition resolve to the same consumer name, so the consumer lock prevents them from processing concurrently, and restarts resume the same consumer position.
+
+**Decision: Holder identity is caller-provided or randomly generated**
+The holder identifies the running process instance for observability (e.g., `ListLocks` "held by"): the caller provides it (Kubernetes pod name, hostname) when they have a meaningful identity, and the framework generates a random instance identifier as the default when they don't. The holder is always distinct from the consumer name: it labels who holds the lock, never which lock is held.
 
 **Decision: Search requires encoder name and dimension**
 The search request includes `encoder` and `dimension` parameters. The search handler uses `encoder` to look up the `index_encoders` join, and `dimension` to select the table. The client is responsible for knowing the dimension of the encoder they used. This keeps the framework simple and avoids storing dimension redundantly.
@@ -77,33 +91,34 @@ An indexer may use multiple encoders concurrently (e.g., 384D for summaries, 102
 Search requests target a specific indexer by `{domain, stream, index}`. The search handler embeds the query text using the specified encoder, searches the corresponding dimension table filtered by `index_encoders.id`, and returns results. This keeps search fast and focused.
 
 **Decision: Search returns event IDs only**
-The search response includes event IDs and plugin-provided metadata. The client fetches full event bodies from pgcqrs separately if needed. This keeps the vector store focused on search and avoids duplicating event data.
+The search response includes event IDs and plugin-provided metadata. The event ID is the event that produced the embedding — the stored mutation version, uniform with the views framework's entity version. The client fetches full event bodies from pgcqrs separately if needed. This keeps the vector store focused on search and avoids duplicating event data.
 
 **Decision: Deletion handling deferred**
 PGCQRS core does not support event deletion. When/if it does, a `HandleDelete(identity)` callback can be added to the plugin interface. For now, the indexer only handles event creates.
 
-**Decision: Wire interface with generic Lock for bidi heartbeating**
-The indexer framework uses a `Wire[L Lock]` interface where `Lock` is a generic type parameter constrained by the `Lock` interface (matching gRPC's `KeepAlive` methods: `Heartbeat(ctx, position int64) error` and `Release(ctx) error`). This ensures bidi stream behavior from gRPC for efficiency while allowing memory transport to use a simpler implementation.
+**Decision: Consume the shipped Wire interface (WaitForLock)**
+The indexer framework consumes the shipped `indexer.Wire[L Lock]` interface: `WaitForLock(ctx, domain, stream, consumer, holder, ttl) (L, int64, time.Duration, error)` — one call that blocks until the lock is available and returns the lock handle, the stored consumer position, and the server-derived heartbeat interval. This preserves bidi-stream heartbeating on gRPC (the lock handle is a `*v1.KeepAlive` stream) while letting the memory transport use `*v1.MemoryLock`. The earlier two-operation shape this design described (`TryAcquire` then `NewKeepAlive`) was superseded by `WaitForLock` when the pump foundation shipped.
 
-The `Wire` interface exposes both `TryAcquire` (returns `*LockResult`) and `NewKeepAlive` (returns `L` satisfying `Lock`). These are separate operations: `TryAcquire` acquires the lock, `NewKeepAlive` opens the heartbeating mechanism. This matches gRPC's current API design.
+**Decision: Pump foundation gains an additive consumer-name option**
+The shipped pump passes the holder string for both the consumer and holder arguments of `WaitForLock`, so a distinct lock partition cannot be expressed. This change adds an additive option to `indexer.Pump` (e.g. `WithConsumer(name)`) that sets the consumer name explicitly; when unset, the pump keeps today's consumer==holder behavior so existing callers are unaffected. The embedding framework always sets it to the derived `{domain, stream, index}` consumer name.
 
-**Decision: Holder identity is a required parameter**
-The `holder` parameter is required when creating a pump. The caller provides the instance identity (e.g., Kubernetes pod name, hostname). This is explicit — the caller knows best what identity to use for their environment.
+**Decision: Fix the views holder/consumer conflation in this change**
+The same conflation is a live footgun in the views client: `views.WithHolder("pod-7")` documents itself as a holder label but currently changes the lock partition and resets the consumer position (the pump receives the holder string for both roles), while the views spec already requires the opposite — consumer name defaults to the projection name with a `ConsumerName` override (which was never implemented). This change fixes views as part of the foundation amendment: `views` `buildPump` pins the consumer name (projection name, or the now-implemented `ConsumerName` override), making `WithHolder` label-only and conforming the implementation to the views spec. Decided 2026-11-19: folded into this change rather than spun out, so the additive option and its one consumer land in the same review and implementation pass.
 
-**Decision: Expand memory transport to match Wire interface**
-The memory transport will be expanded to implement the `Wire` interface with a `MemoryLock` type that satisfies the `Lock` interface. This allows both gRPC and memory to be used interchangeably with the indexer framework.
+**Decision: Memory and gRPC transports are consumed as shipped**
+The memory transport's lock and wire support (`v1.MemoryWire` returning `*v1.MemoryLock`) and the gRPC adapter's (`v1.GrpcWire` returning `*v1.KeepAlive`) shipped with the archived `consumer-locks` and `pump-resilience` changes. Both satisfy `indexer.Wire[L]`. No transport expansion is part of this change.
 
 **Decision: Use Watch for event streaming**
-The pump uses `Watch` with `afterID` for both replay and live streaming. This is simpler and more responsive than a two-phase approach (QueryBatchR2 then Watch). The Watch API handles replay of existing events and transitions to live streaming automatically.
+The pump builds a `query2.Query` from the embedding `Indexer` adapter with `After(lockPosition)` and watches it: `Watch.TickWithID` handles replay of existing events and transitions to live streaming automatically. A dedup guard skips events at or below the resumed position. This is inherited from the shared pump.
 
-**Decision: Position advances immediately after each event**
-Position tracks the last fully processed event ID. The framework advances position immediately after each event is processed (including vector store write). This provides exactly-once semantics — the position reflects what has been fully processed, not just received.
+**Decision: Position advances after each event, piggybacked on heartbeats**
+Position tracks the last fully processed event ID. The shared pump advances its position after each event's handlers complete (including the vector store write) and reports it on the next heartbeat; a local dedup guard skips events at or below the position, and a heartbeat conflict reconciles the position from the server. The position therefore reflects what has been fully processed, not just received.
 
-**Decision: Plugin errors propagate to caller**
-If the plugin returns an error from `HandleEvent`, the framework stops processing and returns the error to the caller. The caller decides how to handle the failure (retry, reconnect, abort). The framework does not retry or skip events.
+**Decision: Plugin errors follow handler-error semantics**
+If the plugin returns an error from `HandleEvent`, the embedding adapter propagates it as a query2 handler error. Errors implementing `indexer.HandlerError` with `Recoverable() == true` (e.g., `*indexer.RecoverableError`) cause the pump to release, back off, and re-acquire the lock, resuming from the stored position; any other error fails the pump and returns to the caller. The plugin controls the semantics; the framework does not skip events.
 
-**Decision: Heartbeat timing is configurable**
-Heartbeats are sent based on the lock's `GuaranteeUntil` timestamp returned by `TryAcquire`. The client heartbeats before this deadline. The heartbeat margin is configurable via the Option pattern on the pump constructor (default: 90% of TTL, matching the server's `GuaranteeUntil` calculation).
+**Decision: Heartbeat interval comes from the lock grant; TTL is configurable**
+`WaitForLock` returns the server-derived heartbeat interval, which the pump clamps to never exceed the configured lock TTL (`indexer.WithTTL` option). The watch tick timeout is 90% of that interval: when no event arrives within it the pump sends a proactive heartbeat, and event-driven heartbeats piggyback the position otherwise.
 
 ## Schema
 
@@ -141,6 +156,7 @@ CREATE TABLE embedded_documents_384 (
     id                  BIGSERIAL PRIMARY KEY,
     index_encoder_id    BIGINT REFERENCES index_encoders(id) ON DELETE CASCADE,
     identity            TEXT NOT NULL,
+    event_id            BIGINT NOT NULL,
     text                TEXT NOT NULL,
     metadata            JSONB DEFAULT '{}',
     created_at          TIMESTAMPTZ DEFAULT now(),
@@ -158,6 +174,20 @@ CREATE TABLE embedded_vectors_384 (
 CREATE INDEX ON embedded_vectors_384 USING vchordrq (vector vector_l2_ops);
 ```
 
+> **Conformance notes (2026-11-19 review):**
+> - Search results SHALL carry the originating event's ID (see the
+>   `Search returns matching events` requirement). The documents tables need an
+>   `event_id` column captured from the event envelope at write time; search
+>   then selects `ed.event_id` instead of a vector-row primary key. Migration
+>   000005 is amended in place (decided 2026-11-19: nothing has shipped, so no
+>   follow-up migration is needed).
+> - `UNIQUE(index_encoder_id, identity)` stays: the store follows the views
+>   framework's current-state model (one current embedding per identity per
+>   index/encoder; Append upserts, Replace converges with Append, Delete
+>   removes immediately — decided 2026-11-19). The store's append path must
+>   therefore write with `ON CONFLICT ... DO UPDATE` rather than a plain
+>   INSERT; the spec's former multi-embedding text has been amended to match.
+
 ### Down Migrations
 
 Down migrations drop everything: dimension tables, `index_encoders`, `encoders`, `indexes`, extensions. No data preservation on downgrade.
@@ -165,19 +195,19 @@ Down migrations drop everything: dimension tables, `index_encoders`, `encoders`,
 ## Risks / Trade-offs
 
 - [Risk] Plugin projection state is lost on restart → Mitigation: replay from Watch with afterID rebuilds state. This is the intended design.
-- [Risk] Embedder API rate limits or failures stall the consumer loop → Mitigation: plugin returns error, framework stops and returns to caller. Caller decides how to handle (retry, reconnect, abort).
+- [Risk] Embedder API rate limits or failures stall the consumer loop → Mitigation: the plugin returns an error; recoverable errors (`indexer.RecoverableError`) release the lock and re-acquire with backoff, resuming from the stored position, while non-recoverable errors fail the pump and return to the caller.
 - [Risk] VectorChord requires PostgreSQL connection separate from pgcqrs → Mitigation: the framework accepts a separate `*pgxpool.Pool` for the vector store. This is explicit in the constructor.
 - [Risk] Large embeddings (4096D) require significant storage → Mitigation: pre-dimensioned tables make the dimension choice visible. The user picks the encoder matching their cost/quality trade-off.
-- [Risk] Position advances before vector store write confirms → Mitigation: position advances immediately after event processing (including vector store write). Crash between processing and position update causes re-delivery on restart (at-least-once delivery, exactly-once processing).
+- [Risk] Position advances before vector store write confirms → Mitigation: the pump advances position after event processing (including the vector store write) and reports it on the next heartbeat. A crash between processing and position update causes re-delivery on restart (at-least-once delivery, exactly-once observable processing via latest-wins upsert).
 - [Risk] Multiple indexers sharing a database could cause contention → Mitigation: normalized schema with foreign keys provides clean partitioning. VectorChord handles concurrent writes. Consumer locks prevent duplicate pumps.
 - [Risk] Search requires encoder availability for query embedding → Mitigation: plugin implements `EmbedQuery` method. Search handler calls plugin directly. No separate encoder registry needed.
-- [Risk] Plugin provides incorrect vector length → Mitigation: framework does not validate. Plugin is trusted. If vector length is wrong, search results will be incorrect — this is a plugin bug, not a framework bug.
+- [Risk] Plugin provides incorrect vector length → Mitigation: the framework does not validate against a declared encoder dimension. A length with no dimension table (only 384/768/1024/2560/4096 exist) fails the write with a clear error; a wrong-but-supported length stores successfully and yields incorrect search results — a plugin bug, not a framework bug.
 
 ## Open Questions
 
 - ~~Should the framework support multiple indexes per stream (different encoders, different extractors)?~~ **Decided:** Yes — multiple encoders per indexer are supported. Each `EmbedAction` specifies which encoder produced the vector. Search targets a specific encoder.
 
-- ~~Heartbeat timing defaults?~~ **Decided:** Heartbeat interval derived from `GuaranteeUntil` timestamp in `LockResult` (server-calculated deadline). Client heartbeats before this deadline. Configurable via Option pattern.
+- ~~Heartbeat timing defaults?~~ **Decided:** `WaitForLock` returns the server-derived heartbeat interval (clamped to the configured TTL); the pump uses a 90% watch-timeout margin and heartbeats proactively when idle. TTL configurable via the Option pattern.
 
 - ~~Who owns the VectorChord database schema?~~ **Decided:** Framework owns it via embedded SQL migrations. User does not create DDL manually. Migrator applied on deploy.
 
@@ -205,3 +235,5 @@ These are fundamentally different operations. The server-side code correctly ign
 **Intent:** The proto (`QueryIn`) is frozen/deprecated. The query2 package defines expectations. query2 currently allows combining `OnID` and `After`, which silently ignores `After` for `OnID` — this is confusing and should be addressed.
 
 **Decision:** Document that `After` does not apply to `OnID` queries. Do not error when both are set.
+
+**Status (2026-11-19):** documented in the `query2` package docs (`query.go`, `query2.go`). A test verifying the documented interplay remains open (see tasks).

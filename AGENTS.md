@@ -287,6 +287,8 @@ Both are automatically run via `./dev.sh up` when the system tests stage execute
 - **Testing**: Always test code changes before presenting them
 - **Git**: Do NOT use the `git` command (per GEMINI.md)
 - **Protocol Design**: Use relative times (e.g., `ttl_seconds`, `timeout_ms`) instead of absolute timestamps in gRPC messages to avoid clock skew issues between client and server. Absolute timestamps are acceptable for logging and metrics.
+- **Superseded code**: Before discarding a superseded implementation (e.g., a stub predating a shared foundation), mine it for patterns worth promoting — reusable helpers, cleaner idioms, or API shapes that resolve open design questions. Promote or consciously reject each candidate, and record the call in the relevant OpenSpec design.
+- **OpenSpec proposals**: keep operator surface (what users run) and extension points (what clients implement or compose — plugin contracts, pump options, wire interfaces); internal mechanics (table DDL, tool identities, in-module assembly names) demote to `design.md`.
 
 ### Go Formatting
 
@@ -340,6 +342,15 @@ Order: stdlib, external dependencies, internal packages.
 - **Variables**: CamelCase, e.g., `ctx`, `err`, `harness`
 - **Constants**: PascalCase or SCREAMING_SNAKE_CASE
 - **Interfaces**: Often end with `-er`, e.g., `Transport`, `QueryResults`
+
+### File Naming
+
+Name Go files for their domain concept and responsibility — the name alone should tell you what the file contains and how it relates to the domain:
+
+- Good: `connection.go`, `plugin.go`, `pgstore.go`, `reduce_context.go`, `doc.go`
+- Avoid generic buckets: `types.go`, `utils.go`, `helpers.go`, `common.go` — they say nothing about the domain and become dumping grounds
+- When a file has a generic name, split or rename it by what its contents *are* in the domain; `pkg/indexer/views/` is the model (`handler.go`, `entity.go`, `key.go`, `result.go`, `pgstore.go` — one concept per file)
+- Keep sibling frameworks' layouts parallel so a reader of one can navigate the other blindfolded (`views/indexer.go` and `embedding/indexer.go` are the same role: the `Indexer` adapter)
 
 ### Code Quality
 
@@ -498,6 +509,8 @@ func ExampleFunction(ctx context.Context) {
     // ... operation
 }
 ```
+
+- **New changes carry both traces and metrics as objectives**: when planning or proposing a change, include observability requirements (spans covering the processing path, metrics attributable to the component's identity) alongside the functional ones — not as afterthoughts.
 
 ### Project Structure
 

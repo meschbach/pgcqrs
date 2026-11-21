@@ -1,0 +1,54 @@
+syntax = "proto3";
+package embedding;
+option go_package = "github.com/meschbach/pgcqrs/pkg/indexer/embedding/grpc";
+
+// EmbeddingSearch serves semantic search over one host's embedding indexes.
+// The framework is a library: the host embeds this service alongside its
+// indexer pump, and serving it is optional — indexing never depends on it.
+service EmbeddingSearch {
+    rpc Search(SearchRequest) returns (SearchResponse);
+}
+
+message SearchRequest {
+    // The {domain, stream, index} triple naming the target index.
+    string domain = 1;
+    string stream = 2;
+    string index = 3;
+    // The encoder whose embeddings are searched, and its dimension selecting
+    // the physical table. The client is responsible for knowing the dimension
+    // of the encoder they used.
+    string encoder = 4;
+    int32 dimension = 5;
+    // Free-text query; the host's plugin embeds it via EmbedQuery.
+    string query = 6;
+    // Maximum number of results; defaults to 10 when unset.
+    int32 top_k = 7;
+    // Minimum cosine similarity (higher is more similar): results with a
+    // score below the threshold are excluded. Unset means no threshold.
+    optional float min_score = 8;
+    // Metadata predicates as a JSON object: results whose stored metadata
+    // does not contain these entries (JSONB containment) are excluded.
+    bytes predicates_json = 9;
+}
+
+message SearchResponse {
+    repeated SearchResult results = 1;
+    string encoder = 2;
+    int32 dimension = 3;
+    // The index's last processed event ID (the consumer position), reflecting
+    // every processed event — including ones that produced no embedding
+    // actions — so clients can judge staleness.
+    int64 last_indexed_event_id = 4;
+}
+
+message SearchResult {
+    // The event that produced the embedding — the stored mutation version,
+    // uniform with the views framework's entity version.
+    int64 event_id = 1;
+    string identity = 2;
+    string text = 3;
+    // Plugin-provided metadata as JSON.
+    bytes metadata_json = 4;
+    // Cosine similarity to the query: higher is more similar.
+    float score = 5;
+}

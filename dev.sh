@@ -119,7 +119,7 @@ function cmd_storage_integ() {
   echo
   echo "Running storage integration tests (testcontainers)"
   echo
-  go test -tags testcontainers_pg -timeout 30s -count 1 -v ./internal/service/storage/...
+  go test -tags testcontainers_pg -timeout 120s -count 1 -v ./internal/service/storage/... ./pkg/indexer/embedding/...
 }
 
 ########################################################################################################################
@@ -203,6 +203,69 @@ function cmd_db_dev_version() {
 }
 
 ########################################################################################################################
+# DB Vector Dev
+########################################################################################################################
+
+# The vector schema is applied by the container superuser: migration 000001
+# creates extensions, which requires superuser. The DSN travels via the
+# migrator's --url flag only — PGCQRS_VECTOR_POSTGRES_URL stays the app-user
+# runtime DSN (DML only, no DDL) so hosts never hold DDL credentials.
+vectorAdminURL="postgres:password1234@localhost:26114/pgcqrs_vector?sslmode=disable"
+# The app-user runtime DSN hosts consume as PGCQRS_VECTOR_POSTGRES_URL once the
+# schema is applied — the pgcqrs user holds DML only, per
+# deploy/docker-compose/vchord/setup.sql.
+vectorAppURL="pgcqrs:pgcqrs-password@localhost:26114/pgcqrs_vector?sslmode=disable"
+
+function cmd_db_vector_dev() {
+  #
+  # Apply the vector (VectorChord) migrations against the local dev stack,
+  # giving the embedding example a standing target.
+  #
+  $self_dir/deploy/docker-compose/dependencies.sh up
+
+  echo
+  echo "Vector database migrations"
+  echo
+  go run ./cmd/migrator vector --url "$vectorAdminURL"
+}
+
+########################################################################################################################
+# DB Vector Version Dev
+########################################################################################################################
+function cmd_db_vector_version() {
+  #
+  # Report current migration version of the vector database
+  #
+  $self_dir/deploy/docker-compose/dependencies.sh up
+
+  echo
+  echo "Vector database migration version"
+  echo
+  go run ./cmd/migrator vector-version --url "$vectorAdminURL"
+}
+
+########################################################################################################################
+# Semantic Search Example
+########################################################################################################################
+function cmd_example_semantic_search() {
+  #
+  # Run the embedding example against the dev stack's VectorChord PostgreSQL:
+  # apply the vector schema first (idempotent), then hand the example the
+  # app-user runtime DSN as its standing local target.
+  #
+  cmd_db_vector_dev
+
+  echo
+  echo "Running the semantic-search example against the vector database"
+  echo
+  (
+  export PGCQRS_VECTOR_POSTGRES_URL="$vectorAppURL"
+  export PGCQRS_SERVICE_TRANSPORT=memory
+  go run ./examples/semantic-search
+  )
+}
+
+########################################################################################################################
 # Command Processing
 ########################################################################################################################
 function cmd_unknown_help() {
@@ -217,12 +280,15 @@ function summary_help() {
   echo "  services          - rebuild and restart containers only"
   echo "  storage-integ     - run storage integration tests (testcontainers)"
   echo "  examples          - run example drift detection"
+  echo "  semantic-search   - run the semantic-search example against the dev vector database"
   echo "  integration       - run transport verification tests"
   echo "  system_tests      - runs examples + integration tests"
   echo "  db-rollback-integ - rollback integration database by one migration"
   echo "  db-rollback-dev   - rollback dev database by one migration"
   echo "  db-integ-version  - report current migration version of integration database"
   echo "  db-dev-version    - report current migration version of dev database"
+  echo "  db-vector-dev     - apply vector database migrations against the dev stack"
+  echo "  db-vector-version - report current migration version of the vector database"
 }
 
 case "$cmd" in
@@ -237,6 +303,9 @@ case "$cmd" in
     ;;
   examples)
     cmd_examples
+    ;;
+  semantic-search)
+    cmd_example_semantic_search
     ;;
   integration)
     cmd_integration
@@ -258,6 +327,12 @@ case "$cmd" in
     ;;
   db-dev-version)
     cmd_db_dev_version
+    ;;
+  db-vector-dev)
+    cmd_db_vector_dev
+    ;;
+  db-vector-version)
+    cmd_db_vector_version
     ;;
   *)
     cmd_unknown_help

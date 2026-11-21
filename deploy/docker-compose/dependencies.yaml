@@ -21,8 +21,37 @@ services:
     networks:
       - pgcqrs
 
+  # The vector database: a separate PostgreSQL instance running VectorChord,
+  # not the pgcqrs primary with extensions bolted on. Migration 000001 creates
+  # the `vchord` extension, which stock postgres images lack — hence the
+  # pinned tensorchord image. Roles: the container superuser (postgres) applies
+  # the schema via ./migrator vector --url; the app user (pgcqrs) holds only
+  # runtime DML — no DDL, no ownership. See vchord/setup.sql.
+  vchord:
+    image: tensorchord/vchord-postgres:pg18-v1.1.1
+    restart: always
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password1234
+    ports:
+      - "26114:5432"
+    volumes:
+      - pgcqrs_dev_vchord_data:/var/lib/postgresql/18/docker
+      - ./vchord/setup.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: pg_isready -U pgcqrs -d pgcqrs_vector
+      interval: 30s
+      timeout: 1s
+      retries: 3
+      start_interval: 1s
+      start_period: 5s
+    networks:
+      - pgcqrs
+
 volumes:
   pgcqrs_dev_pg_data:
+  pgcqrs_dev_vchord_data:
 
 networks:
   pgcqrs:

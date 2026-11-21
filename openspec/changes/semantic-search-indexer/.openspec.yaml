@@ -1,14 +1,3 @@
-title: Semantic Search Indexer
-description: External indexer framework for embedding-based semantic search over pgcqrs streams
-status: proposed
 schema: spec-driven
-artifacts:
-  proposal:
-    status: done
-    updated: "2026-11-19"
-  design:
-    status: done
-    updated: "2026-11-19"
-  tasks:
-    status: done
-    updated: "2026-11-19"
+goal: External indexer framework for embedding-based semantic search over pgcqrs streams
+created: "2026-07-11"

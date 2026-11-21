@@ -125,7 +125,7 @@ if err := keepAlive.Heartbeat(ctx, eventID); err != nil {
     var expiredErr *v1.LockExpiredError
     var notHeldErr *v1.LockNotHeldError
     var conflictErr *v1.HeartbeatConflictError
-    
+
     if errors.As(err, &expiredErr) || errors.As(err, &notHeldErr) {
         // Lock lost, must re-acquire
         p.setState(PumpStateLockLost)
@@ -210,10 +210,10 @@ func (p *Pump) backoff(ctx context.Context) error {
     backoff.MaxInterval = 30 * time.Second
     backoff.MaxElapsedTime = 0
     backoff.RandomizationFactor = 0.1
-    
+
     ticker := backoff.NewTicker(backoff)
     defer ticker.Stop()
-    
+
     select {
     case <-ticker.C:
         return nil
@@ -325,14 +325,14 @@ lock, err := backoff.Retry(ctx, operation, backoff.WithBackOff(backoff))
 ```go
 func (p *Pump) RunWithDomainStream(ctx context.Context, domain, stream string) error {
     p.setState(PumpStateWaitingForLock, nil)
-    
+
     for {
         // Phase 1: Acquire lock
         lock, err := p.acquireLock(ctx, domain, stream)
         if err != nil {
             return err // context canceled
         }
-        
+
         // Phase 2: Setup watch
         p.setState(PumpStateAcquiring, nil)
         watch, keepAlive, err := p.setupWatch(ctx, domain, stream, lock)
@@ -344,7 +344,7 @@ func (p *Pump) RunWithDomainStream(ctx context.Context, domain, stream string) e
             }
             continue
         }
-        
+
         // Phase 3: Watch loop
         p.setState(PumpStateWatching, nil)
         lockLost, err := p.runWatchLoop(ctx, watch, keepAlive)
@@ -352,7 +352,7 @@ func (p *Pump) RunWithDomainStream(ctx context.Context, domain, stream string) e
             p.setState(PumpStateFailed, err)
             return err
         }
-        
+
         if lockLost {
             p.setState(PumpStateLockLost, nil)
             p.setState(PumpStateWaitingForLock, nil)
@@ -361,7 +361,7 @@ func (p *Pump) RunWithDomainStream(ctx context.Context, domain, stream string) e
             }
             continue
         }
-        
+
         // Context done
         p.setState(PumpStateClosed, nil)
         return nil

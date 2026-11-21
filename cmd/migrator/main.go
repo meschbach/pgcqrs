@@ -14,6 +14,45 @@ import (
 func main() {
 	primaryStorageFile := pkg.EnvOrDefault("CFG_PRIMARY", "")
 
+	vector := cobra.Command{
+		Use:   "vector",
+		Short: "Migrates the vector (VectorChord) repository",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dbURL, err := vectorDBURL(cmd)
+			if err != nil {
+				return err
+			}
+			return migrator.MigrateVector(cmd.Context(), dbURL)
+		},
+	}
+	vector.Flags().String("url", "", "Vector database URL (overrides PGCQRS_VECTOR_POSTGRES_URL)")
+
+	vectorDown := cobra.Command{
+		Use:   "vector-down",
+		Short: "Rolls back one migration from the vector repository",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dbURL, err := vectorDBURL(cmd)
+			if err != nil {
+				return err
+			}
+			return migrator.MigrateVectorDown(cmd.Context(), dbURL)
+		},
+	}
+	vectorDown.Flags().String("url", "", "Vector database URL (overrides PGCQRS_VECTOR_POSTGRES_URL)")
+
+	vectorVersion := cobra.Command{
+		Use:   "vector-version",
+		Short: "Reports the current migration version of the vector repository",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dbURL, err := vectorDBURL(cmd)
+			if err != nil {
+				return err
+			}
+			return migrator.MigrateVectorVersion(cmd.Context(), dbURL)
+		},
+	}
+	vectorVersion.Flags().String("url", "", "Vector database URL (overrides PGCQRS_VECTOR_POSTGRES_URL)")
+
 	serve := cobra.Command{
 		Use:   "primary",
 		Short: "Migrates teh primary repository",
@@ -80,9 +119,27 @@ func main() {
 	root.AddCommand(&serve)
 	root.AddCommand(&down)
 	root.AddCommand(&version)
+	root.AddCommand(&vector)
+	root.AddCommand(&vectorDown)
+	root.AddCommand(&vectorVersion)
 
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Encoutnered error while servicing request: %s\n", err.Error())
 		os.Exit(-1)
 	}
+}
+
+// vectorDBURL resolves the vector database URL from the --url flag, falling
+// back to the PGCQRS_VECTOR_POSTGRES_URL environment variable — mirroring how
+// the primary migrator resolves PGCQRS_STORAGE_POSTGRES_URL. The vector
+// database is host-side infrastructure: it is never part of the service's
+// CFG_PRIMARY config.
+func vectorDBURL(cmd *cobra.Command) (string, error) {
+	if cmd.Flags().Changed("url") {
+		return cmd.Flags().GetString("url")
+	}
+	if value := pkg.EnvOrDefault("PGCQRS_VECTOR_POSTGRES_URL", ""); value != "" {
+		return value, nil
+	}
+	return "", fmt.Errorf("vector database URL required: pass --url or set PGCQRS_VECTOR_POSTGRES_URL")
 }

@@ -11,12 +11,12 @@ The indexer framework targets a separate PostgreSQL instance with the VectorChor
 - New Go library at `pkg/indexer/embedding/` providing an indexer framework
 - Plugin interface: users implement `Plugin` with `HandleEvent` (returns pre-computed vectors) and `EmbedQuery` (embeds search queries)
 - Consumer loop: rides on the shared `pkg/indexer` pump foundation (consumer locks via `WaitForLock`, position heartbeating, watch-driven replay) and dispatches events to the plugin through an embedding `Indexer` adapter
-- Framework-owned database schema via embedded SQL migrations (golang-migrate pattern)
-- Normalized schema: `indexes`, `encoders`, `index_encoders` join table, and dimension tables (`embedded_documents_{N}`, `embedded_vectors_{N}`)
+- Framework-owned database schema via embedded SQL migrations (no manual DDL)
+- Vectors supported at dimensions 384, 768, 1024, 2560, and 4096 — the physical schema constrains which encoders can be stored
 - Multiple indexer instances share a single VectorChord database; data partitioned by `{domain}.{stream}.{index}.{encoder}` tuple
 - Multiple encoders supported concurrently per indexer
-- gRPC search service embedded in the framework binary for clients to query
-- Migrator subcommand for applying VectorChord DB schema on deploy
+- Optional gRPC search service embedded in the host binary for clients to query
+- Migrator subcommand (`./migrator vector`) for applying VectorChord DB schema on deploy
 - Example indexer binary demonstrating the framework
 
 ## Capabilities
@@ -27,16 +27,18 @@ The indexer framework targets a separate PostgreSQL instance with the VectorChor
 
 ### Modified Capabilities
 
-- `view-projection-framework`: the views client pins the consumer name (projection name or `ConsumerName` override) when building its pump, so a custom holder via `WithHolder` labels only who holds the lock — restoring the holder/consumer orthogonality the views spec already requires (and implementing its promised `ConsumerName` override). The consumer-lock and wire support this change originally planned to add (memory transport `MemoryLock`, gRPC `KeepAlive`) shipped with the archived `consumer-locks` and `pump-resilience` changes; that foundation is consumed as-is.
+- `view-projection-framework`: the views client pins the consumer name (the existing `ConsumerName` override, otherwise its domain default — not the projection's storage name) when building its pump, so a custom holder via `WithHolder` labels only who holds the lock — restoring the holder/consumer orthogonality the views spec already requires (the `ConsumerName` override exists but rides the conflated holder path, so it moves the lock partition too — pinning the consumer name makes it and `WithHolder` behave as specced). The consumer-lock and wire support this change originally planned to add (memory transport `MemoryLock`, gRPC `KeepAlive`) shipped with the archived `consumer-locks` and `pump-resilience` changes; that foundation is consumed as-is. The delta also corrects the spec's `Pump drives the event processing loop` requirement, which still describes the superseded `TryAcquire`/`GetPosition` two-step and outright failure on handler error or lock loss — the rewritten scenarios match the shipped `WaitForLock` grant (lock, position, heartbeat interval in one call), recoverable-error re-acquisition, and lock-loss backoff.
 
 ## Impact
 
 - New package: `pkg/indexer/embedding/` with plugin types, consumer loop, vector store, search service, migrations
 - New package: `pkg/indexer/embedding/migrations/` with embedded SQL for VectorChord schema
-- New database schema in separate VectorChord PostgreSQL: `indexes`, `encoders`, `index_encoders`, and dimension tables (384, 768, 1024, 2560, 4096) with VectorChord `vchordrq` indexes
+- New database schema in a separate VectorChord PostgreSQL (supported dimensions: 384, 768, 1024, 2560, 4096)
 - New gRPC proto for search service within the framework
-- Migrator function (`MigrateVectorDB`) for applying schema on deploy
+- Migrator CLI gains a `vector` subcommand for applying the VectorChord schema on deploy
+- Local dev stack gains a second PostgreSQL service (`vchord`, pinned `tensorchord/vchord-postgres:pg18-v1.1.1`) in `deploy/docker-compose/dependencies.yaml` beside `pg18` — a separate instance from the pgcqrs primary, not the primary with extensions added — with a matching `dev.sh` URL export for `./migrator vector` and the example binary
+- Shared migration runner: the migration setup duplicated behind the primary and vector migrators is extracted into one `internal/migrator` helper both consume, fixing a latent `Version()` error-handling bug
 - Example binary under `examples/` (or `cmd/`)
 - Additive consumer-name option on the shared `indexer.Pump` (e.g. `WithConsumer`): unset preserves today's consumer==holder behavior for existing callers; the embedding framework uses it to name its lock partition `{domain, stream, index}` independently of its holder identity (caller-provided or randomly generated)
-- `pkg/indexer/views` conformance fix: `buildPump` pins the consumer name (projection name, or the views `ConsumerName` override the views spec already promises) so `WithHolder` becomes a label-only option; today a custom holder silently changes the lock partition and resets the consumer position
+- `pkg/indexer/views` conformance fix: the views client pins the consumer name (projection name, or the views `ConsumerName` override the views spec already promises) so `WithHolder` becomes a label-only option; today a custom holder silently changes the lock partition and resets the consumer position
 - No changes to the pgcqrs transports: the framework consumes the shipped `indexer.Wire[L]` foundation (`v1.MemoryWire`/`MemoryLock`, `v1.GrpcWire`/`KeepAlive`)

@@ -427,13 +427,17 @@ func (m *memory) QueryBatchR2(parent context.Context, domain, stream string, que
 	}
 
 	for _, e := range envelopes {
+		// Explicit ID lookups are not filtered by position: After applies to
+		// kind clauses only. This mirrors the SQL server, whose matchID
+		// operation ignores UpdateAfterID, and the query2 documentation
+		// ("After() does not apply to OnID clauses").
+		if err := m.processEnvelopeForIDs(parent, domain, stream, query, e, out); err != nil {
+			return err
+		}
 		if query.AfterID != nil && e.ID <= *query.AfterID {
 			continue
 		}
 		if err := m.processEnvelopeForKinds(parent, domain, stream, query, e, out); err != nil {
-			return err
-		}
-		if err := m.processEnvelopeForIDs(parent, domain, stream, query, e, out); err != nil {
 			return err
 		}
 	}

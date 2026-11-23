@@ -18,6 +18,7 @@ The indexer framework targets a separate PostgreSQL instance with the VectorChor
 - Optional gRPC search service embedded in the host binary for clients to query
 - Migrator subcommand (`./migrator vector`) for applying VectorChord DB schema on deploy
 - Example indexer binary demonstrating the framework
+- Host-experience parity with the views framework (decided 2026-11-22): `NewPlugin` typed dispatch (`OnKind[T]`, `OnEncoder`, `WithDomains`), one-call wiring via `embedding.With` over a new `v1.LockConnectivity` transport feature, and a lifecycle client (`Close`/`LastError`/`Errors`) — the adopt/reject catalog is recorded in design.md
 
 ## Capabilities
 
@@ -41,4 +42,4 @@ The indexer framework targets a separate PostgreSQL instance with the VectorChor
 - Example binary under `examples/` (or `cmd/`)
 - Additive consumer-name option on the shared `indexer.Pump` (e.g. `WithConsumer`): unset preserves today's consumer==holder behavior for existing callers; the embedding framework uses it to name its lock partition `{domain, stream, index}` independently of its holder identity (caller-provided or randomly generated)
 - `pkg/indexer/views` conformance fix: the views client pins the consumer name (projection name, or the views `ConsumerName` override the views spec already promises) so `WithHolder` becomes a label-only option; today a custom holder silently changes the lock partition and resets the consumer position
-- No changes to the pgcqrs transports: the framework consumes the shipped `indexer.Wire[L]` foundation (`v1.MemoryWire`/`MemoryLock`, `v1.GrpcWire`/`KeepAlive`)
+- Transport changes (amended 2026-11-22, superseding "no changes to the pgcqrs transports"): the memory and gRPC transports gain a `LockConnectivity` declaration mirroring `ViewConnectivity` (additive, consumed by `embedding.With`), and the memory transport assigns the first event ID 1 — matching the gRPC/service convention and disambiguating the documented "position 0 means no position recorded" semantics. The memory transport is the only behavior change: by-ID event lookups translate ID to index; previously submitted ID-0 lookups (which never exist on the service) no longer match.

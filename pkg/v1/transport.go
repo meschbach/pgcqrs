@@ -34,6 +34,25 @@ type ViewFeature interface {
 	ViewConnectivity() ViewConnectivity
 }
 
+// LockConnectivity describes how a Transport exposes consumer locks for
+// indexer pumps. Exactly one of the backends is set: Memory indicates locks
+// are served in-process by the transport; a non-nil GRPC connection points at
+// the remote lock service. A transport exposing neither cannot back a pump.
+type LockConnectivity struct {
+	// GRPC is the remote connection backing the consumer lock service.
+	// Non-nil for remote transports.
+	GRPC *grpc.ClientConn
+	// Memory indicates locks are served in-process by the transport.
+	Memory bool
+}
+
+// LockWireFeature is implemented by transports that can back indexer pumps
+// needing consumer locks. The accessor only returns v1-level types so the
+// interface can live in pkg/v1 without importing the indexer foundation.
+type LockWireFeature interface {
+	LockConnectivity() LockConnectivity
+}
+
 // Transport defines the interface for different communication mechanisms (e.g. memory, HTTP, gRPC).
 type Transport interface {
 	EnsureStream(ctx context.Context, domain string, stream string) error

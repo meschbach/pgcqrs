@@ -112,6 +112,8 @@ go test -tags testcontainers_pg -timeout 30s -count 1 -v ./internal/service/stor
   - **Memory transport**: In-process, no network
   - **HTTP transport**: REST API over HTTP
   - **gRPC transport**: gRPC with bidirectional streaming
+- Required setup, the run-unique `PGCQRS_TEST_APP_BASE` isolation convention, and the
+  resume/handoff scenarios the suite guards are documented in `docs/system-tests.md`
 - Requires running service (via `./dev.sh services` or `docker-up.sh`)
 - Validates transport-agnostic behavior
 

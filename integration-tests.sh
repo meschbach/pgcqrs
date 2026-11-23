@@ -118,7 +118,12 @@ run_transport() {
             export PGCQRS_TEST_URL="$GRPC_URL"
             ;;
     esac
-    export PGCQRS_TEST_APP_BASE="systest-"
+    # Run-unique base: on a persistent dev stack, leftover domains from failed
+    # or interrupted runs would otherwise collide with this run's generated
+    # names (the faker vocabulary is small enough to collide across runs). A
+    # per-invocation token makes cross-run collisions impossible without
+    # wiping the accumulated corpus.
+    export PGCQRS_TEST_APP_BASE="systest-$(date +%s)-$$-"
 
     start="$(date +%s)"
     rc=0

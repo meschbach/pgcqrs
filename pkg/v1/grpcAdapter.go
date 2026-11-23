@@ -94,6 +94,11 @@ func (g *GrpcAdapter) ViewConnectivity() ViewConnectivity {
 	return ViewConnectivity{GRPC: g.conn}
 }
 
+// LockConnectivity reports the remote gRPC connection backing consumer locks.
+func (g *GrpcAdapter) LockConnectivity() LockConnectivity {
+	return LockConnectivity{GRPC: g.conn}
+}
+
 // EnsureStream ensures the given stream exists via gRPC.
 func (g *GrpcAdapter) EnsureStream(ctx context.Context, domain, stream string) error {
 	_, err := g.commands.CreateStream(ctx, &ipc.CreateStreamIn{Target: &ipc.DomainStream{
@@ -661,7 +666,12 @@ type KeepAlive struct {
 // message to establish the lock context and waits for the server's
 // acknowledgment before returning.
 func (g *GrpcAdapter) NewKeepAlive(ctx context.Context, domain, stream, consumer, holder string) (ka *KeepAlive, retErr error) {
-	s, err := g.locks.KeepAlive(ctx)
+	// The keepalive stream is a long-lived session handle — heartbeats and
+	// the shutdown release ride it — so it must not die with the acquiring
+	// context: a pump canceling its run context still has to release the
+	// lock over this stream, and a stream bound to that context would be
+	// torn down first, leaving the lock to linger until TTL expiry.
+	s, err := g.locks.KeepAlive(context.WithoutCancel(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -777,9 +787,10 @@ func (k *KeepAlive) processLockStatus(resp *ipc.KeepAliveServerMessage) error {
 	return nil
 }
 
-// Release sends a release request over the bidirectional stream and waits for
-// the server's release acknowledgement. Returns nil on success, or an error if
-// the ack indicates failure.
+// Release sends a release request over the bidirectional stream, waits for
+// the server's release acknowledgement, and closes the client side of the
+// stream — the stream outlives the acquiring context, so this call finishes
+// it. Returns nil on success, or an error if the ack indicates failure.
 func (k *KeepAlive) Release(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
@@ -792,20 +803,21 @@ func (k *KeepAlive) Release(ctx context.Context) error {
 		},
 	})
 	if err != nil {
-		return err
+		return errors.Join(err, k.stream.CloseSend())
 	}
 	resp, err := k.stream.Recv()
 	if err != nil {
-		return err
+		return errors.Join(err, k.stream.CloseSend())
 	}
+	closeErr := k.stream.CloseSend()
 	ack := resp.GetReleaseAck()
 	if ack == nil {
-		return nil
+		return closeErr
 	}
 	if !ack.Ok {
-		return fmt.Errorf("keepalive release rejected")
+		return errors.Join(fmt.Errorf("keepalive release rejected"), closeErr)
 	}
-	return nil
+	return closeErr
 }
 
 type grpcWatchPump struct {

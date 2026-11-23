@@ -208,7 +208,14 @@ func (p *Pump[L]) runPumpTick(ctx context.Context, domain, stream string) (retry
 	if err != nil {
 		return true, err
 	}
-	defer func() { retErr = errors.Join(retErr, lock.Release(ctx)) }()
+	// Release on a context that survives cancellation: at shutdown ctx is
+	// already canceled, but the lock release must still go through — a
+	// lingering lock would block the next instance for a full TTL.
+	defer func() {
+		releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelRelease()
+		retErr = errors.Join(retErr, lock.Release(releaseCtx))
+	}()
 
 	// Clamp heartbeat interval to never exceed TTL
 	if heartbeatInterval > p.opts.ttl {

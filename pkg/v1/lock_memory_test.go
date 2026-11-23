@@ -441,7 +441,8 @@ func TestMemoryLockOptionOnSubmit(t *testing.T) {
 		result, err := m.Submit(ctx, domain, stream, "test-kind", map[string]string{"v": "1"}, lock)
 		require.NoError(t, err)
 		require.NotNil(t, result)
-		assert.Equal(t, int64(0), result.ID)
+		// Event IDs are 1-based, matching the gRPC/service convention.
+		assert.Equal(t, int64(1), result.ID)
 	})
 
 	t.Run("ExpiredLockRejected", func(t *testing.T) {
@@ -482,7 +483,8 @@ func TestMemoryLockOptionOnSubmit(t *testing.T) {
 		result, err := m.Submit(ctx, domain, stream, "test-kind", map[string]string{"v": "1"})
 		require.NoError(t, err)
 		require.NotNil(t, result)
-		assert.Equal(t, int64(0), result.ID)
+		// Event IDs are 1-based, matching the gRPC/service convention.
+		assert.Equal(t, int64(1), result.ID)
 	})
 }
 

@@ -282,16 +282,16 @@ func TestWatchWithAfterClauseReceivesNewEvents(t *testing.T) {
 	watch, err := q.Watch(ctx)
 	require.NoError(t, err)
 
-	// Tick through init events (IDs 3 and 4)
-	_, err = watch.TickWithID(ctx)
-	require.NoError(t, err)
-	_, err = watch.TickWithID(ctx)
-	require.NoError(t, err)
+	// Tick through init events (IDs 3, 4, and 5)
+	for i := 0; i < 3; i++ {
+		_, err = watch.TickWithID(ctx)
+		require.NoError(t, err)
+	}
 
 	mu.Lock()
 	initCount := len(receivedIDs)
 	mu.Unlock()
-	require.Equal(t, 2, initCount, "should deliver 2 init events after After(2)")
+	require.Equal(t, 3, initCount, "should deliver 3 init events after After(2)")
 
 	// Submit a new event
 	sub := stream.MustSubmit(ctx, "items", watchTestEvent{ID: "post"})
@@ -303,8 +303,8 @@ func TestWatchWithAfterClauseReceivesNewEvents(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Len(t, receivedIDs, 3)
-	assert.Equal(t, sub.ID, receivedIDs[2])
+	assert.Len(t, receivedIDs, 4)
+	assert.Equal(t, sub.ID, receivedIDs[3])
 }
 
 func TestMemoryWatchInitReplayThenPostInitExactlyOnce(t *testing.T) {

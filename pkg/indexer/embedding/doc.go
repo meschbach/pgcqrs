@@ -4,11 +4,13 @@
 // A host binary compiles the framework with its Plugin: the plugin declares
 // which event kinds it wants (Specification), receives events in stream order
 // (HandleEvent), and returns pre-computed embedding actions naming the encoder
-// that produced each vector. The framework applies those actions to a vector
-// store — PostgreSQL with the VectorChord extension, or any Store
-// implementation — following the views framework's current-state model: one
-// current embedding per (index, encoder, identity), atomic latest-wins writes,
-// immediate deletes, no tombstones or vacuum.
+// that produced each vector. NewPlugin builds a Plugin from typed OnKind and
+// OnEncoder registrations so the kind list derives from the handlers; the
+// Plugin interface remains the low-level escape hatch. The framework applies
+// those actions to a vector store — PostgreSQL with the VectorChord extension,
+// or any Store implementation — following the views framework's current-state
+// model: one current embedding per (index, encoder, identity), atomic
+// latest-wins writes, immediate deletes, no tombstones or vacuum.
 //
 // # Consumer loop
 //
@@ -16,7 +18,10 @@
 // embedding Indexer adapter implements indexer.Indexer, and the pump acquires
 // the consumer lock (WaitForLock), resumes from the stored position, watches
 // the stream via query2, deduplicates already-processed events, and heartbeats
-// the position. The consumer name — the lock partition and position key — is
+// the position. With wires the pump against a system in one call — resolving
+// the consumer-lock wire from the transport's declared lock connectivity —
+// and returns the lifecycle client; NewPump remains for hosts assembling
+// their own loop. The consumer name — the lock partition and position key — is
 // derived deterministically from the {domain, stream, index} triple, so two
 // instances of the same index never process concurrently and restarts resume
 // the same position; the holder identity merely labels which instance holds

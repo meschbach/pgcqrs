@@ -320,3 +320,38 @@ The framework SHALL report metrics for events processed, embedding actions appli
 - **GIVEN** an embedding indexer for domain "prod", stream "events", index "semantic"
 - **WHEN** its metrics are recorded
 - **THEN** they are attributable to the consumer derived from the `{domain, stream, index}` triple, alongside inherited pump-foundation metrics
+
+### Requirement: Plugin can be built from typed handlers
+The framework SHALL provide a plugin construction helper where the host registers a typed handler per event kind and a query-embedding function per encoder name. The specification's kind list SHALL derive from the registered handlers; the host SHALL NOT repeat it. The typed handler SHALL receive the JSON-decoded event payload and the envelope. `EmbedQuery` SHALL dispatch by the registered encoder name; an unregistered encoder SHALL produce an error. The low-level `Plugin` interface SHALL remain available as the escape hatch.
+
+#### Scenario: Typed handler receives the decoded event
+- **WHEN** an event of a registered kind arrives at a plugin built from typed handlers
+- **THEN** the handler for that kind receives the event payload decoded from JSON, alongside the envelope, and returns embedding actions
+
+#### Scenario: Kinds derive from registrations
+- **GIVEN** a plugin built with typed handlers for kinds "IncidentCreated" and "IncidentUpdated"
+- **THEN** its specification declares exactly those kinds, and only those events reach its handlers
+
+#### Scenario: Query embedding dispatches by registered encoder
+- **WHEN** a search request names encoder "bge-small" and the plugin registered a query function under that name
+- **THEN** the plugin embeds the query with that function's encoder
+
+#### Scenario: Unregistered query encoder errors
+- **WHEN** a search request names an encoder the plugin did not register
+- **THEN** the plugin returns an error naming the encoder
+
+### Requirement: One-call wiring resolves the transport's lock connectivity
+The framework SHALL provide a one-call construction that resolves the consumer-lock wire from the system's transport — in-process for memory transports, remote for gRPC, per the transport's declared lock connectivity — starts the pump, and returns a client handle. The client handle SHALL expose lifecycle (`WaitForState`, `Close`) and error reporting (`LastError`, `Errors`); `Close` SHALL stop the pump without reporting the resulting cancellation as a failure. Transports exposing no lock backend SHALL fail loudly rather than defaulting.
+
+#### Scenario: Memory transport wires in-process
+- **WHEN** the host calls the one-call wiring against a memory-backed system
+- **THEN** the pump runs on the in-process lock wire and the client reaches the watching state
+
+#### Scenario: Unsupported transport fails loudly
+- **WHEN** the host calls the one-call wiring against a transport exposing no lock connectivity (e.g. HTTP)
+- **THEN** wiring returns an error naming the transport, rather than defaulting to a backend
+
+#### Scenario: Close stops the pump cleanly
+- **GIVEN** a client from the one-call wiring with its pump in the watching state
+- **WHEN** the host calls `Close`
+- **THEN** the pump stops and releases its lock; the cancellation is not reported through `LastError` as a failure

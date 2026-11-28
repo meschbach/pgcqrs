@@ -130,6 +130,14 @@ Co-hosted and standalone hosts serve identical store/query gRPC contracts over t
 
 All three modes keep the pump and PGCQRS consumer lock on the worker's PGCQRS transport, use the same store/query contract, and use one active search-service instance per index for waits. Rationale: the default monolith stays simple, the override path is exercised without adding another service, and the standalone path provides a dedicated deployment boundary; multi-replica version waits remain deferred.
 
+### Decision: Release publishes the standalone image from cross-compiled binaries
+The release workflow SHALL cross-compile `cmd/semantic-search` for each supported Linux target with `release.sh`,
+then use `cmd/semantic-search/Dockerfile` to package the matching
+`cmd/semantic-search/${TARGETARCH}_${TARGETOS}` static binary into scratch images for `linux/amd64` and
+`linux/arm64`. CI SHALL push versioned Docker Hub and GHCR tags alongside the existing service and migrator
+images and SHALL NOT compile Go inside the image. Rationale: published images use the exact binaries from the
+release archive, avoid dual build paths, and reuse the existing multi-platform release staging.
+
 ## Protocol Baseline (draft)
 
 ```proto

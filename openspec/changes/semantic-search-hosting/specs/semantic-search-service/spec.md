@@ -216,6 +216,21 @@ The co-hosted pgcqrs service and the dedicated standalone container SHALL expose
 - **WHEN** a client sets `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` to that same listener
 - **THEN** store and query gRPC services are available with the same contract and the client uses its own override connection
 
+### Requirement: Standalone service has published release images
+The release process SHALL cross-compile the standalone service binary for supported Linux architectures and package each binary into a versioned container image using the standalone Dockerfile. Published image tags SHALL include Docker Hub and GHCR names. The image ENTRYPOINT SHALL run the standalone semantic-search service with the same config/env contract as locally built images.
+
+#### Scenario: Release images are built from release binaries
+- **WHEN** the release workflow builds the semantic-search tarball for `linux/amd64` or `linux/arm64`
+- **THEN** it packages the matching cross-compiled static binary into the standalone image
+
+#### Scenario: Standalone images are published with versioned tags
+- **WHEN** a semantic-search release is published
+- **THEN** Docker Hub and GHCR receive versioned standalone semantic-search images
+
+#### Scenario: Published image uses the standalone service contract
+- **WHEN** an operator runs a published standalone semantic-search image with a store URL
+- **THEN** it serves the same store/query gRPC services as the locally built standalone container
+
 ### Requirement: Search responses include event identity and staleness
 The query API SHALL return event IDs, keys, text, metadata, and cosine scores ordered most-similar-first; `min_score` SHALL exclude lower scores. Search and version responses SHALL include `last_indexed_event_id`, reflecting the last processed event for the requested index's declared interest, including skips/no-ops. Events outside that interest do not advance the position. A search response SHALL carry OK, Stale, or Timeout status.
 

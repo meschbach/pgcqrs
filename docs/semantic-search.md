@@ -90,7 +90,9 @@ The dev Compose stack includes a `semantic-search` container publishing gRPC on 
 with its own vector-store URL (`docker-compose.yaml`). The pgcqrs container also enables co-hosted
 semantic search with that same runtime store URL. All service modes use the same store/query
 contract, and all workers keep pump and consumer lock on their PGCQRS transport. `run-examples.sh`
-exercises memory, A, B, and C without giving the example a store URL.
+exercises memory, A, B, and C without giving the example a store URL. Release builds publish
+`meschbach/pgcqrs-semantic-search:<tag>` and the matching `ghcr.io` image from the cross-compiled
+Linux binaries.
 
 ## Migrations and legacy data
 

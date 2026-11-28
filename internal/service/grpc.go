@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	storage2 "github.com/meschbach/pgcqrs/internal/service/storage"
 	svviews "github.com/meschbach/pgcqrs/internal/service/views"
+	semanticsearchhost "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/host"
 	"github.com/meschbach/pgcqrs/pkg/indexer/views"
 	vgrpc "github.com/meschbach/pgcqrs/pkg/indexer/views/grpc"
 	"github.com/meschbach/pgcqrs/pkg/ipc"
@@ -285,18 +286,25 @@ func (g *grpcQuery) processWatchResults(ctx context.Context, ops []storage2.Oper
 
 // grpcPort exports a Command and Query grpc with the specified configuration
 type grpcPort struct {
-	config        *GRPCListenerConfig
-	oldCore       *storage
-	core          *storage2.Repository
-	bus           *bus
-	consumerStore *storage2.ConsumerStore
-	pool          *pgxpool.Pool
+	config         *GRPCListenerConfig
+	oldCore        *storage
+	core           *storage2.Repository
+	bus            *bus
+	consumerStore  *storage2.ConsumerStore
+	pool           *pgxpool.Pool
+	semanticConfig SemanticSearchConfig
+	semanticHost   *semanticsearchhost.Host
 }
 
-func (g *grpcPort) Serve(ctx context.Context) error {
+func (g *grpcPort) Serve(ctx context.Context) (problem error) {
 	if g.config == nil {
 		return suture.ErrDoNotRestart
 	}
+	defer func() {
+		if g.semanticHost != nil {
+			problem = errors.Join(problem, g.semanticHost.Close())
+		}
+	}()
 
 	opts, err := g.buildServerOptions()
 	if err != nil {
@@ -326,6 +334,10 @@ func (g *grpcPort) Serve(ctx context.Context) error {
 		core: g.core,
 	})
 
+	if err := g.registerSemanticSearch(ctx, service); err != nil {
+		return err
+	}
+
 	// Register ViewProjection services
 	if g.pool != nil {
 		pgStore := views.NewPGStore(g.pool)
@@ -340,6 +352,21 @@ func (g *grpcPort) Serve(ctx context.Context) error {
 	}
 
 	return g.runService(ctx, service, tcpListener)
+}
+
+func (g *grpcPort) registerSemanticSearch(ctx context.Context, server *grpc.Server) error {
+	if !g.semanticConfig.Activated() {
+		return nil
+	}
+	host, err := semanticsearchhost.New(ctx, semanticsearchhost.Config{
+		StoreURL: "postgres://" + g.semanticConfig.URL,
+	})
+	if err != nil {
+		return err
+	}
+	g.semanticHost = host
+	host.Register(server)
+	return nil
 }
 
 func (g *grpcPort) buildServerOptions() ([]grpc.ServerOption, error) {

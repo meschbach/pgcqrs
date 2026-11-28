@@ -293,6 +293,7 @@ case "$MODE" in
         HTTP_URL="http://localhost:26000"
         READY_URL="http://localhost:26002"
         GRPC_URL="localhost:26001"
+        export PGCQRS_SEMANTIC_SEARCH_SERVICE_URL="${PGCQRS_SEMANTIC_SEARCH_SERVICE_URL:-localhost:26003}"
         if ! await_ready "$READY_URL"; then
             report_startup_failure \
                 "docked service did not become ready" \

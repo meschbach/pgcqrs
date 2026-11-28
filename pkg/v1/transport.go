@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"time"
 
 	"github.com/meschbach/pgcqrs/pkg/ipc"
@@ -51,6 +52,28 @@ type LockConnectivity struct {
 // interface can live in pkg/v1 without importing the indexer foundation.
 type LockWireFeature interface {
 	LockConnectivity() LockConnectivity
+}
+
+// SemanticSearchConnectivity describes how a Transport exposes semantic-search
+// store and query services. Memory is only a capability marker; the vector
+// backend is supplied explicitly by the client. A non-nil GRPC connection
+// points at the co-hosted pgcqrs listener by default.
+type SemanticSearchConnectivity struct {
+	GRPC   *grpc.ClientConn
+	Memory bool
+}
+
+// SemanticSearchFeature is implemented by transports that can expose
+// semantic-search services. The override endpoint is resolved before this
+// feature is consulted, so an override can serve query-only HTTP hosts.
+type SemanticSearchFeature interface {
+	SemanticSearchConnectivity() SemanticSearchConnectivity
+}
+
+// SemanticSearchServiceURL reports the client endpoint override for a dedicated
+// semantic-search service. It is distinct from the service's vector-store URL.
+func SemanticSearchServiceURL() string {
+	return os.Getenv("PGCQRS_SEMANTIC_SEARCH_SERVICE_URL")
 }
 
 // Transport defines the interface for different communication mechanisms (e.g. memory, HTTP, gRPC).

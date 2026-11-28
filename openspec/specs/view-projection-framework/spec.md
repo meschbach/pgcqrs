@@ -22,15 +22,14 @@ The system SHALL provide an `Indexer` interface with a single method `Query() *q
 - **AND** the handlers dispatch to OnKind[T] functions, apply mutations to the Store, and notify observers
 
 ### Requirement: Pump drives the event processing loop
-The system SHALL provide a `Pump` that manages the event processing loop: acquire consumer lock, resume from stored position, build query with AfterID, watch events via `query2.Watch.TickWithID`, and heartbeat position after each event. The Pump runs in the developer's process.
+The system SHALL provide a `Pump` that manages the event processing loop: acquire the consumer lock via `Wire.WaitForLock`, resume from the position returned with the grant, watch events via `query2.Watch.TickWithID`, and heartbeat position after each event. The Pump runs in the developer's process.
 
 #### Scenario: Pump acquires lock and starts processing
 - **GIVEN** a Pump with a Wire and Indexer
 - **WHEN** `Pump.Run(ctx)` is called
-- **THEN** it acquires a consumer lock via Wire.TryAcquire
-- **AND** retrieves the stored position via Wire.GetPosition
+- **THEN** it acquires the consumer lock via `Wire.WaitForLock`, which returns the lock handle, the stored consumer position, and the server-derived heartbeat interval in one call
 - **AND** calls `indexer.Query()` to build the query
-- **AND** sets AfterID on the query from the stored position
+- **AND** sets After on the query from the stored position
 - **AND** starts the Watch loop
 
 #### Scenario: Pump heartbeats after each event
@@ -41,14 +40,20 @@ The system SHALL provide a `Pump` that manages the event processing loop: acquir
 
 #### Scenario: Pump resumes from last position
 - **GIVEN** a Pump that previously processed events up to ID 500
-- **WHEN** the Pump restarts
-- **THEN** it retrieves position 500 from Wire.GetPosition
-- **AND** sets AfterID=500 on the query
+- **WHEN** the Pump restarts and re-acquires the lock
+- **THEN** `WaitForLock` returns the stored position 500 with the grant
+- **AND** the Pump sets After=500 on the query
 - **AND** resumes from event ID 501
+
+#### Scenario: Recoverable handler error re-acquires and resumes
+- **GIVEN** a Pump processing event ID 100 when a handler returns a recoverable error (per `HandlerError` semantics)
+- **WHEN** the error surfaces from `TickWithID` dispatch
+- **THEN** the Pump releases the lock, backs off, and re-acquires
+- **AND** resumes from the stored position so event ID 100 is re-delivered, not skipped
 
 #### Scenario: Pump stops on handler error
 - **GIVEN** a Pump processing events
-- **WHEN** a handler returns an error during TickWithID dispatch
+- **WHEN** a handler returns a non-recoverable error during `TickWithID` dispatch
 - **THEN** the Pump stops processing
 - **AND** returns the error to the caller
 - **AND** the position reflects the last successfully processed event
@@ -56,7 +61,12 @@ The system SHALL provide a `Pump` that manages the event processing loop: acquir
 #### Scenario: Pump handles lock loss
 - **GIVEN** a Pump processing events
 - **WHEN** the consumer lock expires (heartbeat failure)
-- **THEN** the Pump stops processing and returns an error
+- **THEN** the Pump signals lock loss, backs off, and re-acquires the lock rather than failing
+
+#### Scenario: Heartbeat conflict reconciles position
+- **GIVEN** a Pump heartbeating a position that is behind the server's recorded position
+- **WHEN** the heartbeat returns a conflict
+- **THEN** the Pump adopts the server's current position and continues
 
 ### Requirement: query2.Watch.TickWithID exposes event ID
 The system SHALL provide a `TickWithID(ctx context.Context) (int64, error)` method on `query2.Watch` that dispatches to the registered handler and returns the event ID. This enables the Pump to heartbeat with the event ID without dropping to WatchInternal.
@@ -198,7 +208,7 @@ The system SHALL provide a unified Get method returning `(entity, result, error)
 - **THEN** the result is discarded and the consumer uses the entity directly
 
 ### Requirement: Projection name defaults to consumer name
-The system SHALL use the projection name as the consumer name by default. An optional ConsumerName override is available for migration scenarios.
+The system SHALL use the projection name as the consumer name by default. An optional ConsumerName override is available for migration scenarios. The consumer name SHALL be independent of the holder identity: a custom holder (e.g., `WithHolder`) SHALL only label which instance holds the lock; the lock partition and stored consumer position SHALL be pinned to the consumer name.
 
 #### Scenario: Default consumer name
 - **GIVEN** a projection with `NewProjection("inventory", "items")`
@@ -209,6 +219,12 @@ The system SHALL use the projection name as the consumer name by default. An opt
 - **GIVEN** a projection with `NewProjection("inventory", "items", ConsumerName("inventory-v2"))`
 - **WHEN** the Pump starts
 - **THEN** the consumer name is "inventory-v2"
+
+#### Scenario: Custom holder does not change the lock partition
+- **GIVEN** a projection with consumer name "inventory" whose stream has stored position 500 under consumer "inventory"
+- **WHEN** the Pump starts with `WithHolder("pod-7")`
+- **THEN** the lock partition is (domain, stream, "inventory") and the pump resumes from position 500
+- **AND** ListLocks shows the lock held by "pod-7"
 
 ### Requirement: Streaming API via OnChange
 The system SHALL support streaming change notifications via OnChange. Consumers register for changes and receive batched upserts and deletes from each event. OnChange returns an unsubscribe function that removes the callback when called.

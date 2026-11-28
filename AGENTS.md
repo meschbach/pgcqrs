@@ -352,7 +352,7 @@ Name Go files for their domain concept and responsibility — the name alone sho
 - Good: `connection.go`, `plugin.go`, `pgstore.go`, `reduce_context.go`, `doc.go`
 - Avoid generic buckets: `types.go`, `utils.go`, `helpers.go`, `common.go` — they say nothing about the domain and become dumping grounds
 - When a file has a generic name, split or rename it by what its contents *are* in the domain; `pkg/indexer/views/` is the model (`handler.go`, `entity.go`, `key.go`, `result.go`, `pgstore.go` — one concept per file)
-- Keep sibling frameworks' layouts parallel so a reader of one can navigate the other blindfolded (`views/indexer.go` and `embedding/indexer.go` are the same role: the `Indexer` adapter)
+- Keep sibling frameworks' layouts parallel so a reader of one can navigate the other blindfolded (`views/indexer.go` and `semanticsearch/worker.go` are the same role: the pump-backed client adapter)
 
 ### Code Quality
 
@@ -565,7 +565,7 @@ surfaces that at design time instead.
 ### Sibling parity is a design-time requirement
 
 - Before adding host-facing API to one indexer framework, enumerate the equivalent surface in the
-  sibling frameworks (`pkg/indexer/views`, `pkg/indexer/embedding`) and record adopt/reject per
+  sibling frameworks (`pkg/indexer/views`, `pkg/indexer/semanticsearch`) and record adopt/reject per
   capability in the change's design. Structural parallelism (file layout, adapter roles) does not
   substitute for experiential parallelism (what a host must write).
 - The worked example belongs at design time, sequenced with the API, not after it: the user redlines

@@ -46,6 +46,12 @@ function cmd_up() {
   #
   TARGET_OS=linux ./release.sh
   $self_dir/deploy/docker-compose/dependencies.sh up
+
+  #
+  # Vector schema (DDL-capable migrator DSN; services use DML only)
+  #
+  db_vector_migrate
+
   docker-compose --file "$self_dir/docker-compose.yaml" --project-name pgcqrs up --remove-orphans --build --detach
 
   #
@@ -89,6 +95,9 @@ function cmd_examples() {
   (cd $self_dir
   export PGCQRS_SERVICE_URL_HTTP=http://localhost:26000
   export PGCQRS_SERVICE_URL_GRPC=localhost:26001
+  # Mode A uses the default endpoint; run-examples.sh sets the override for modes B and C.
+  unset PGCQRS_SEMANTIC_SEARCH_SERVICE_URL
+  export PGCQRS_SEMANTIC_SEARCH_SERVICE_URL_STANDALONE=localhost:26003
   export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:16001"
   export OTEL_EXPORTER=grpc
 
@@ -119,7 +128,7 @@ function cmd_storage_integ() {
   echo
   echo "Running storage integration tests (testcontainers)"
   echo
-  go test -tags testcontainers_pg -timeout 120s -count 1 -v ./internal/service/storage/... ./pkg/indexer/embedding/...
+  go test -tags testcontainers_pg -timeout 120s -count 1 -v ./internal/service/storage/... ./pkg/indexer/semanticsearch/...
 }
 
 ########################################################################################################################
@@ -207,26 +216,38 @@ function cmd_db_dev_version() {
 ########################################################################################################################
 
 # The vector schema is applied by the container superuser: migration 000001
-# creates extensions, which requires superuser. The DSN travels via the
-# migrator's --url flag only — PGCQRS_VECTOR_POSTGRES_URL stays the app-user
-# runtime DSN (DML only, no DDL) so hosts never hold DDL credentials.
+# creates extensions, which requires superuser. The migrator takes this
+# DDL-capable DSN as PGCQRS_SEMANTIC_SEARCH_STORE_URL (or --url); services use
+# a DML-only runtime DSN and never hold DDL credentials.
 vectorAdminURL="postgres:password1234@localhost:26114/pgcqrs_vector?sslmode=disable"
-# The app-user runtime DSN hosts consume as PGCQRS_VECTOR_POSTGRES_URL once the
-# schema is applied — the pgcqrs user holds DML only, per
-# deploy/docker-compose/vchord/setup.sql.
-vectorAppURL="pgcqrs:pgcqrs-password@localhost:26114/pgcqrs_vector?sslmode=disable"
+# Runtime DSN (DML only, per deploy/docker-compose/vchord/setup.sql) is owned by
+# the semantic-search service in docker-compose.yaml; example apps never see it.
+
+function db_vector_migrate() {
+  (
+  export PGCQRS_SEMANTIC_SEARCH_STORE_URL="$vectorAdminURL"
+  version="$(go run ./cmd/migrator vector-version --url "$vectorAdminURL" | awk '/^Current version:/ {print $3; exit}')"
+  if [[ "$version" =~ ^[0-9]+$ ]] && [ "$version" -ge 1 ] && [ "$version" -le 6 ]; then
+    while [ "$version" -ge 1 ]; do
+      go run ./cmd/migrator vector-down --url "$vectorAdminURL"
+      version=$((version - 1))
+    done
+  fi
+  go run ./cmd/migrator vector --url "$vectorAdminURL"
+  )
+}
 
 function cmd_db_vector_dev() {
   #
   # Apply the vector (VectorChord) migrations against the local dev stack,
-  # giving the embedding example a standing target.
+  # giving the standalone semantic-search service a standing target.
   #
   $self_dir/deploy/docker-compose/dependencies.sh up
 
   echo
   echo "Vector database migrations"
   echo
-  go run ./cmd/migrator vector --url "$vectorAdminURL"
+  db_vector_migrate
 }
 
 ########################################################################################################################
@@ -241,7 +262,10 @@ function cmd_db_vector_version() {
   echo
   echo "Vector database migration version"
   echo
+  (
+  export PGCQRS_SEMANTIC_SEARCH_STORE_URL="$vectorAdminURL"
   go run ./cmd/migrator vector-version --url "$vectorAdminURL"
+  )
 }
 
 ########################################################################################################################
@@ -249,17 +273,16 @@ function cmd_db_vector_version() {
 ########################################################################################################################
 function cmd_example_semantic_search() {
   #
-  # Run the embedding example against the dev stack's VectorChord PostgreSQL:
-  # apply the vector schema first (idempotent), then hand the example the
-  # app-user runtime DSN as its standing local target.
+  # Apply the vector schema first (idempotent), then run the example in memory
+  # mode. Example processes receive only service URLs, never a store URL.
   #
   cmd_db_vector_dev
 
   echo
-  echo "Running the semantic-search example against the vector database"
+  echo "Running the semantic-search example in memory mode"
   echo
   (
-  export PGCQRS_VECTOR_POSTGRES_URL="$vectorAppURL"
+  unset PGCQRS_SEMANTIC_SEARCH_SERVICE_URL
   export PGCQRS_SERVICE_TRANSPORT=memory
   go run ./examples/semantic-search
   )
@@ -280,15 +303,15 @@ function summary_help() {
   echo "  services          - rebuild and restart containers only"
   echo "  storage-integ     - run storage integration tests (testcontainers)"
   echo "  examples          - run example drift detection"
-  echo "  semantic-search   - run the semantic-search example against the dev vector database"
+  echo "  semantic-search   - apply vector schema then run the semantic-search example in memory mode"
   echo "  integration       - run transport verification tests"
   echo "  system_tests      - runs examples + integration tests"
   echo "  db-rollback-integ - rollback integration database by one migration"
   echo "  db-rollback-dev   - rollback dev database by one migration"
   echo "  db-integ-version  - report current migration version of integration database"
   echo "  db-dev-version    - report current migration version of dev database"
-  echo "  db-vector-dev     - apply vector database migrations against the dev stack"
-  echo "  db-vector-version - report current migration version of the vector database"
+  echo "  db-vector-dev     - apply semantic-search vector schema migrations to the dev stack"
+  echo "  db-vector-version - report current semantic-search vector schema version"
 }
 
 case "$cmd" in

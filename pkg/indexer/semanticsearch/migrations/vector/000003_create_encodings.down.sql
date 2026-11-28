@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS encodings;
+DROP TABLE IF EXISTS encoders;

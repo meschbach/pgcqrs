@@ -1,0 +1,467 @@
+package semanticsearch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/meschbach/pgcqrs/pkg/indexer"
+	v1 "github.com/meschbach/pgcqrs/pkg/v1"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+)
+
+type handledEvent struct {
+	envelope v1.Envelope
+	raw      []byte
+}
+
+type failingStore struct {
+	Store
+	mu       sync.Mutex
+	failNext int
+	calls    atomic.Int64
+}
+
+func (f *failingStore) Apply(ctx context.Context, index Index, eventID int64, mutations *Mutations) error {
+	f.mu.Lock()
+	shouldFail := f.failNext > 0
+	if shouldFail {
+		f.failNext--
+	}
+	f.calls.Add(1)
+	f.mu.Unlock()
+	if shouldFail {
+		return &indexer.RecoverableError{Err: errors.New("store unavailable")}
+	}
+	return f.Store.Apply(ctx, index, eventID, mutations)
+}
+
+type grpcSemanticMemoryLockTransport struct {
+	v1.Transport
+	conn *grpc.ClientConn
+}
+
+func (g *grpcSemanticMemoryLockTransport) SemanticSearchConnectivity() v1.SemanticSearchConnectivity {
+	return v1.SemanticSearchConnectivity{GRPC: g.conn}
+}
+
+func (g *grpcSemanticMemoryLockTransport) LockConnectivity() v1.LockConnectivity {
+	return v1.LockConnectivity{Memory: true}
+}
+
+func (g *grpcSemanticMemoryLockTransport) WaitForLock(
+	ctx context.Context, domain, stream, consumer, holder string, ttl time.Duration,
+) (v1.LockLease, int64, time.Duration, error) {
+	waiter, ok := g.Transport.(interface {
+		WaitForLock(context.Context, string, string, string, string, time.Duration) (v1.LockLease, int64, time.Duration, error)
+	})
+	if !ok {
+		return nil, 0, 0, errors.New("transport does not support WaitForLock")
+	}
+	return waiter.WaitForLock(ctx, domain, stream, consumer, holder, ttl)
+}
+
+func awaitStorePosition(t *testing.T, store Store, index Index, target int64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for {
+		position, err := store.Position(ctx, index)
+		var missing *IndexNotFoundError
+		if err != nil && !errors.As(err, &missing) {
+			require.NoError(t, err)
+		}
+		if position >= target {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			require.NoError(t, ctx.Err())
+			t.Fatal("timed out waiting for semantic-search position")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func awaitCounter(t *testing.T, counter *atomic.Int64, target int64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for {
+		if counter.Load() >= target {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			require.NoError(t, ctx.Err())
+			t.Fatal("timed out waiting for handler calls")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func awaitWorkerState(t *testing.T, worker WorkerClient, target indexer.PumpState) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, worker.WaitForState(ctx, target))
+}
+
+func workerUpserts(eventID int64) *Mutations {
+	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	return &Mutations{Upserts: []Upsert{{
+		Key:      fmt.Sprintf("doc-%d", eventID),
+		Encoding: encoding,
+		Vector:   []float32{1, 0, 0},
+		Text:     fmt.Sprintf("event %d", eventID),
+		Metadata: map[string]any{"event_id": eventID},
+	}}}
+}
+
+func TestWithWorkerMemoryDeclaredKinds(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	ctx := t.Context()
+	sys := v1.NewSystem(v1.NewMemoryTransport())
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("worker-declared")
+	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
+	require.NoError(t, err)
+	_, err = stream.Submit(ctx, "ignored", map[string]string{"text": "skip me"})
+	require.NoError(t, err)
+	watched, err := stream.Submit(ctx, "watched", map[string]string{"text": "first"})
+	require.NoError(t, err)
+	_, err = stream.Submit(ctx, "ignored", map[string]string{"text": "skip me too"})
+	require.NoError(t, err)
+	last, err := stream.Submit(ctx, "watched", map[string]string{"text": "second"})
+	require.NoError(t, err)
+
+	handled := make(chan handledEvent, 8)
+	store := NewMemoryStore()
+	worker, err := WithWorker(ctx, sys, index,
+		WithKinds("watched"),
+		WithMemory(store),
+		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*Mutations, error) {
+			handled <- handledEvent{envelope: envelope, raw: append([]byte(nil), raw...)}
+			return workerUpserts(envelope.ID), nil
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+	awaitWorkerState(t, worker, indexer.PumpStateWatching)
+	awaitStorePosition(t, store, index, last.ID)
+
+	require.Len(t, handled, 2)
+	first := <-handled
+	second := <-handled
+	assert.Equal(t, watched.ID, first.envelope.ID)
+	assert.Equal(t, "watched", first.envelope.Kind)
+	assert.JSONEq(t, `{"text":"first"}`, string(first.raw))
+	assert.Equal(t, last.ID, second.envelope.ID)
+	assert.JSONEq(t, `{"text":"second"}`, string(second.raw))
+
+	position, found, err := sys.Transport.GetPosition(ctx, index.Domain, index.Stream, ConsumerNameParts(index))
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, last.ID, position)
+}
+
+func TestWithWorkerSkipAndNoHandler(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	cases := []struct {
+		name    string
+		options []WorkerOption
+	}{
+		{name: "no handler"},
+		{name: "empty mutations", options: []WorkerOption{
+			WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*Mutations, error) {
+				return &Mutations{}, nil
+			}),
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := v1.NewSystem(v1.NewMemoryTransport())
+			t.Cleanup(func() { require.NoError(t, sys.Close()) })
+			index := testIndex("worker-skip-" + tc.name)
+			stream, err := sys.Stream(t.Context(), index.Domain, index.Stream)
+			require.NoError(t, err)
+			submitted, err := stream.Submit(t.Context(), "watched", map[string]string{"text": "skip"})
+			require.NoError(t, err)
+
+			store := NewMemoryStore()
+			options := append([]WorkerOption{WithKinds("watched"), WithMemory(store)}, tc.options...)
+			worker, err := WithWorker(t.Context(), sys, index, options...)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, worker.Close()) })
+			awaitStorePosition(t, store, index, submitted.ID)
+
+			_, err = store.Search(t.Context(), index, Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0}, 0, 0, nil)
+			var missing *EncodingNotFoundError
+			require.ErrorAs(t, err, &missing)
+		})
+	}
+}
+
+func TestWithWorkerRecoverableStoreFailureRedelivers(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	ctx := t.Context()
+	sys := v1.NewSystem(v1.NewMemoryTransport())
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("worker-replay")
+	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
+	require.NoError(t, err)
+	submitted, err := stream.Submit(ctx, "watched", map[string]string{"text": "replayable"})
+	require.NoError(t, err)
+
+	base := NewMemoryStore()
+	store := &failingStore{Store: base, failNext: 1}
+	var handlerCalls atomic.Int64
+	worker, err := WithWorker(ctx, sys, index,
+		WithKinds("watched"),
+		WithMemory(store),
+		WithHandler(func(_ context.Context, envelope v1.Envelope, _ json.RawMessage) (*Mutations, error) {
+			handlerCalls.Add(1)
+			return workerUpserts(envelope.ID), nil
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+
+	awaitCounter(t, &handlerCalls, 2)
+	awaitStorePosition(t, store, index, submitted.ID)
+	assert.Equal(t, int64(2), store.calls.Load())
+	results, err := store.Search(ctx, index, Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0}, 0, 0, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, submitted.ID, results[0].EventID)
+}
+
+func TestWithWorkerStandbyContendsAndHolderIsLabelOnly(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	ctx := t.Context()
+	sys := v1.NewSystem(v1.NewMemoryTransport())
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("worker-standby")
+	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
+	require.NoError(t, err)
+	store := NewMemoryStore()
+
+	activeEvents := make(chan handledEvent, 4)
+	active, err := WithWorker(ctx, sys, index,
+		WithKinds("watched"),
+		WithMemory(store),
+		WithHolder("active-holder"),
+		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*Mutations, error) {
+			activeEvents <- handledEvent{envelope: envelope, raw: append([]byte(nil), raw...)}
+			return workerUpserts(envelope.ID), nil
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, active.Close()) })
+	awaitWorkerState(t, active, indexer.PumpStateWatching)
+
+	lock, found, err := sys.Transport.GetLock(ctx, index.Domain, index.Stream, ConsumerNameParts(index))
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "active-holder", lock.Holder)
+	_, found, err = sys.Transport.GetLock(ctx, index.Domain, index.Stream, "active-holder")
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	first, err := stream.Submit(ctx, "watched", map[string]string{"text": "first"})
+	require.NoError(t, err)
+	awaitStorePosition(t, store, index, first.ID)
+	require.Len(t, activeEvents, 1)
+	assert.Equal(t, first.ID, (<-activeEvents).envelope.ID)
+
+	standbyEvents := make(chan handledEvent, 4)
+	standby, err := WithWorker(ctx, sys, index,
+		WithKinds("watched"),
+		WithMemory(store),
+		WithHolder("standby-holder"),
+		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*Mutations, error) {
+			standbyEvents <- handledEvent{envelope: envelope, raw: append([]byte(nil), raw...)}
+			return workerUpserts(envelope.ID), nil
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, standby.Close()) })
+	select {
+	case event := <-standbyEvents:
+		t.Fatalf("standby handled event %d while active held the lock", event.envelope.ID)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	require.NoError(t, active.Close())
+	awaitWorkerState(t, standby, indexer.PumpStateWatching)
+	second, err := stream.Submit(ctx, "watched", map[string]string{"text": "second"})
+	require.NoError(t, err)
+	awaitStorePosition(t, store, index, second.ID)
+	require.Len(t, standbyEvents, 1)
+	assert.Equal(t, second.ID, (<-standbyEvents).envelope.ID)
+}
+
+func TestWithWorkerTerminalErrorAndCancellation(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	ctx := t.Context()
+	sys := v1.NewSystem(v1.NewMemoryTransport())
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("worker-failure")
+	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
+	require.NoError(t, err)
+	_, err = stream.Submit(ctx, "watched", map[string]string{"text": "boom"})
+	require.NoError(t, err)
+
+	failed, err := WithWorker(ctx, sys, testIndex("worker-failure"),
+		WithKinds("watched"),
+		WithMemory(NewMemoryStore()),
+		WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*Mutations, error) {
+			return nil, errors.New("projection failed")
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, failed.Close()) })
+	awaitWorkerState(t, failed, indexer.PumpStateFailed)
+	select {
+	case err := <-failed.Errors():
+		require.ErrorContains(t, err, "projection failed")
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal pump error was not published")
+	}
+	require.ErrorContains(t, failed.LastError(), "projection failed")
+
+	clean := testIndex("worker-cancel")
+	worker, err := WithWorker(ctx, sys, clean,
+		WithKinds("watched"),
+		WithMemory(NewMemoryStore()),
+		WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*Mutations, error) {
+			return nil, nil
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+	awaitWorkerState(t, worker, indexer.PumpStateWatching)
+	require.NoError(t, worker.Close())
+	awaitWorkerState(t, worker, indexer.PumpStateClosed)
+	select {
+	case err, open := <-worker.Errors():
+		assert.False(t, open)
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("error channel did not close after cancellation")
+	}
+	assert.NoError(t, worker.LastError())
+}
+
+func TestWithWorkerGRPCApplyOneToMany(t *testing.T) {
+	t.Parallel()
+	service := &fakeSemanticServer{}
+	conn := newFakeSemanticGRPC(t, service)
+	transport := &grpcSemanticMemoryLockTransport{Transport: v1.NewMemoryTransport(), conn: conn}
+	lockClientConstruction(t)
+	ctx := t.Context()
+	sys := v1.NewSystem(transport)
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("worker-grpc")
+	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
+	require.NoError(t, err)
+
+	worker, err := WithWorker(ctx, sys, index,
+		WithKinds("watched"),
+		WithHandler(func(_ context.Context, _ v1.Envelope, _ json.RawMessage) (*Mutations, error) {
+			encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+			return &Mutations{
+				Upserts: []Upsert{
+					{Key: "primary", Encoding: encoding, Vector: []float32{1, 0, 0}, Text: "primary", Metadata: map[string]any{"tenant": "acme"}},
+					{Key: "secondary", Encoding: encoding, Vector: []float32{0, 1, 0}, Text: "secondary"},
+				},
+				Deletes: []Delete{{Key: "removed", Encoding: encoding}},
+			}, nil
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+	awaitWorkerState(t, worker, indexer.PumpStateWatching)
+	submitted, err := stream.Submit(ctx, "watched", map[string]string{"text": "hello"})
+	require.NoError(t, err)
+	awaitRemotePosition(t, service, submitted.ID)
+
+	requests := service.ApplyRequests()
+	require.Len(t, requests, 1)
+	request := requests[0]
+	assert.Equal(t, submitted.ID, request.GetEventId())
+	assert.Equal(t, index.Domain, request.GetScope().GetDomain())
+	assert.Equal(t, index.Stream, request.GetScope().GetStream())
+	assert.Equal(t, index.Name, request.GetScope().GetIndex())
+	mutations := request.GetMutations()
+	require.NotNil(t, mutations)
+	require.Len(t, mutations.GetUpserts(), 2)
+	require.Len(t, mutations.GetDeletes(), 1)
+	assert.Equal(t, "primary", mutations.GetUpserts()[0].GetKey())
+	assert.JSONEq(t, `{"tenant":"acme"}`, string(mutations.GetUpserts()[0].GetMetadataJson()))
+	assert.Equal(t, uint32(3), mutations.GetUpserts()[0].GetEncoding().GetDimension())
+	assert.Equal(t, "removed", mutations.GetDeletes()[0].GetKey())
+}
+
+func TestApplyRequestShaping(t *testing.T) {
+	t.Parallel()
+	index := testIndex("request-shaping")
+	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+
+	skip, err := applyRequest(index, 4, applyOutcome{skip: true, reason: "no text"})
+	require.NoError(t, err)
+	assert.Equal(t, "no text", skip.GetSkip().GetReason())
+	assert.Nil(t, skip.GetMutations())
+
+	request, err := applyRequest(index, 5, applyOutcome{mutations: &Mutations{
+		Upserts: []Upsert{{Key: "doc", Encoding: encoding, Vector: []float32{1, 0, 0}, Metadata: map[string]any{"tenant": "acme"}}},
+		Deletes: []Delete{{Key: "old", Encoding: encoding}},
+	}})
+	require.NoError(t, err)
+	mutations := request.GetMutations()
+	require.NotNil(t, mutations)
+	require.Len(t, mutations.GetUpserts(), 1)
+	require.Len(t, mutations.GetDeletes(), 1)
+	assert.Equal(t, int64(5), request.GetEventId())
+	assert.JSONEq(t, `{"tenant":"acme"}`, string(mutations.GetUpserts()[0].GetMetadataJson()))
+
+	_, err = applyRequest(index, 6, applyOutcome{mutations: &Mutations{
+		Upserts: []Upsert{{Key: "bad", Encoding: Encoding{Encoder: "fnv1a"}, Vector: []float32{1, 0, 0}}},
+	}})
+	var validation *ValidationError
+	require.ErrorAs(t, err, &validation)
+}
+
+func TestWithWorkerValidationAndHTTPOverride(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	ctx := t.Context()
+	sys := v1.NewSystem(v1.NewMemoryTransport())
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("worker-validation")
+
+	_, err := WithWorker(ctx, sys, index, WithMemory(NewMemoryStore()))
+	var validation *ValidationError
+	require.ErrorAs(t, err, &validation)
+	_, err = WithWorker(ctx, sys, index, WithKinds("watched"))
+	require.ErrorContains(t, err, "WithMemory(store)")
+
+	noFeature := &v1.System{Transport: noFeatureTransport{}}
+	_, err = WithWorker(ctx, noFeature, index, WithKinds("watched"), WithMemory(NewMemoryStore()))
+	require.ErrorContains(t, err, "consumer locks require memory or gRPC")
+}
+
+func TestWithWorkerOverrideRejectsHTTPLocks(t *testing.T) {
+	t.Parallel()
+	setServiceURL(t, "127.0.0.1:1")
+	sys := &v1.System{Transport: noFeatureTransport{}}
+	_, err := WithWorker(t.Context(), sys, testIndex("worker-http"),
+		WithKinds("watched"),
+		WithMemory(NewMemoryStore()))
+	require.ErrorContains(t, err, "consumer locks require memory or gRPC")
+}

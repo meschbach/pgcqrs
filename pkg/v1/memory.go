@@ -46,6 +46,12 @@ func (m *memory) LockConnectivity() LockConnectivity {
 	return LockConnectivity{Memory: true}
 }
 
+// SemanticSearchConnectivity reports that semantic search is available
+// in-process. The vector backend is supplied by the client's explicit option.
+func (m *memory) SemanticSearchConnectivity() SemanticSearchConnectivity {
+	return SemanticSearchConnectivity{Memory: true}
+}
+
 type memoryLockState struct {
 	holder         string
 	acquiredAt     time.Time

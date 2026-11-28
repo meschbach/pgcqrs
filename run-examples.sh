@@ -2,6 +2,10 @@
 
 
 set -e
+
+# Mode A (and the memory leg) must run without the client endpoint override.
+unset PGCQRS_SEMANTIC_SEARCH_SERVICE_URL
+
 function run_all() {
     local skip_watch=$1
     local skip_views=$2
@@ -37,6 +41,15 @@ function run_all() {
     fi
 }
 
+function run_semantic_search_override() {
+    (
+    export PGCQRS_SEMANTIC_SEARCH_SERVICE_URL="$1"
+    set -x
+    go run ./examples/semantic-search
+    set +x
+    )
+}
+
 echo
 echo "Running examples with memory"
 echo
@@ -62,6 +75,11 @@ echo
 export PGCQRS_SERVICE_URL="$PGCQRS_SERVICE_URL_GRPC"
 export PGCQRS_SERVICE_TRANSPORT="grpc"
 run_all no_watch run_views run_embed
+
+# Mode B: override points at the same co-hosted gRPC listener.
+run_semantic_search_override "$PGCQRS_SERVICE_URL_GRPC"
+# Mode C: override points at the dedicated standalone listener.
+run_semantic_search_override "${PGCQRS_SEMANTIC_SEARCH_SERVICE_URL_STANDALONE:-localhost:26003}"
 )
 
 echo

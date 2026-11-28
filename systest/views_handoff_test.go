@@ -40,7 +40,7 @@ func waitForProjectionVersion(ctx context.Context, t *testing.T, client views.Pr
 }
 
 // TestViewsProjectionHandoffAcrossTransports guards the views pump's restart
-// story over the transport under test — the counterpart of the embedding
+// story over the transport under test — the counterpart of the semantic-search
 // suite's handoff leg, and the regression gate for the shared-pump
 // shutdown-release fixes over the views path: a closed client releases its
 // consumer lock, a second client takes over the same projection immediately

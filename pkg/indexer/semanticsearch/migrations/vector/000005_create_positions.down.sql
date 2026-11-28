@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS positions;
+DROP TABLE IF EXISTS embedded_vectors_4096;
+DROP TABLE IF EXISTS embedded_documents_4096;
+DROP TABLE IF EXISTS embedded_vectors_2560;
+DROP TABLE IF EXISTS embedded_documents_2560;
+DROP TABLE IF EXISTS embedded_vectors_1024;
+DROP TABLE IF EXISTS embedded_documents_1024;
+DROP TABLE IF EXISTS embedded_vectors_768;
+DROP TABLE IF EXISTS embedded_documents_768;
+DROP TABLE IF EXISTS embedded_vectors_384;
+DROP TABLE IF EXISTS embedded_documents_384;

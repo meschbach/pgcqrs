@@ -14,7 +14,7 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/meschbach/pgcqrs/migrations"
-	vectormigrations "github.com/meschbach/pgcqrs/pkg/indexer/embedding/migrations"
+	vectormigrations "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/migrations"
 )
 
 // migrationOp selects which migration operation the shared runner performs.
@@ -129,19 +129,19 @@ func MigratePrimaryDown(_ context.Context, config Config) error {
 	return runMigrations(config.Storage.Primary.DatabaseURL, migrations.Primary, "primary", opDownOne)
 }
 
-// MigrateVector runs the vector database migrations from an embedded FS.
-// It is the internal plumbing beneath the public MigrateVectorDB wrapper and
-// the ./migrator vector subcommand.
+// MigrateVector runs the semantic-search vector database migrations from an
+// embedded FS. It is the internal plumbing beneath the public MigrateVectorDB
+// wrapper and the ./migrator vector subcommand.
 func MigrateVector(_ context.Context, dbURL string) error {
 	return runMigrations(dbURL, vectormigrations.Vector, "vector", opUp)
 }
 
-// MigrateVectorVersion reports the current migration version of the vector database.
+// MigrateVectorVersion reports the current migration version of the semantic-search vector database.
 func MigrateVectorVersion(_ context.Context, dbURL string) error {
 	return runMigrations(dbURL, vectormigrations.Vector, "vector", opVersion)
 }
 
-// MigrateVectorDown rolls back one migration from the vector database.
+// MigrateVectorDown rolls back one migration from the semantic-search vector database.
 func MigrateVectorDown(_ context.Context, dbURL string) error {
 	return runMigrations(dbURL, vectormigrations.Vector, "vector", opDownOne)
 }

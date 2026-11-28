@@ -16,7 +16,7 @@ func main() {
 
 	vector := cobra.Command{
 		Use:   "vector",
-		Short: "Migrates the vector (VectorChord) repository",
+		Short: "Migrates the semantic-search vector (VectorChord) repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dbURL, err := vectorDBURL(cmd)
 			if err != nil {
@@ -25,11 +25,11 @@ func main() {
 			return migrator.MigrateVector(cmd.Context(), dbURL)
 		},
 	}
-	vector.Flags().String("url", "", "Vector database URL (overrides PGCQRS_VECTOR_POSTGRES_URL)")
+	vector.Flags().String("url", "", "Semantic-search vector database URL (overrides PGCQRS_SEMANTIC_SEARCH_STORE_URL)")
 
 	vectorDown := cobra.Command{
 		Use:   "vector-down",
-		Short: "Rolls back one migration from the vector repository",
+		Short: "Rolls back one migration from the semantic-search vector repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dbURL, err := vectorDBURL(cmd)
 			if err != nil {
@@ -38,11 +38,11 @@ func main() {
 			return migrator.MigrateVectorDown(cmd.Context(), dbURL)
 		},
 	}
-	vectorDown.Flags().String("url", "", "Vector database URL (overrides PGCQRS_VECTOR_POSTGRES_URL)")
+	vectorDown.Flags().String("url", "", "Semantic-search vector database URL (overrides PGCQRS_SEMANTIC_SEARCH_STORE_URL)")
 
 	vectorVersion := cobra.Command{
 		Use:   "vector-version",
-		Short: "Reports the current migration version of the vector repository",
+		Short: "Reports the current migration version of the semantic-search vector repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dbURL, err := vectorDBURL(cmd)
 			if err != nil {
@@ -51,7 +51,7 @@ func main() {
 			return migrator.MigrateVectorVersion(cmd.Context(), dbURL)
 		},
 	}
-	vectorVersion.Flags().String("url", "", "Vector database URL (overrides PGCQRS_VECTOR_POSTGRES_URL)")
+	vectorVersion.Flags().String("url", "", "Semantic-search vector database URL (overrides PGCQRS_SEMANTIC_SEARCH_STORE_URL)")
 
 	serve := cobra.Command{
 		Use:   "primary",
@@ -129,17 +129,17 @@ func main() {
 	}
 }
 
-// vectorDBURL resolves the vector database URL from the --url flag, falling
-// back to the PGCQRS_VECTOR_POSTGRES_URL environment variable — mirroring how
-// the primary migrator resolves PGCQRS_STORAGE_POSTGRES_URL. The vector
-// database is host-side infrastructure: it is never part of the service's
-// CFG_PRIMARY config.
+// vectorDBURL resolves the semantic-search vector database URL from the --url
+// flag, falling back to the PGCQRS_SEMANTIC_SEARCH_STORE_URL environment
+// variable — mirroring how the primary migrator resolves
+// PGCQRS_STORAGE_POSTGRES_URL. The vector database is host-side infrastructure:
+// it is never part of the service's CFG_PRIMARY config.
 func vectorDBURL(cmd *cobra.Command) (string, error) {
 	if cmd.Flags().Changed("url") {
 		return cmd.Flags().GetString("url")
 	}
-	if value := pkg.EnvOrDefault("PGCQRS_VECTOR_POSTGRES_URL", ""); value != "" {
+	if value := pkg.EnvOrDefault("PGCQRS_SEMANTIC_SEARCH_STORE_URL", ""); value != "" {
 		return value, nil
 	}
-	return "", fmt.Errorf("vector database URL required: pass --url or set PGCQRS_VECTOR_POSTGRES_URL")
+	return "", fmt.Errorf("semantic-search vector database URL required: pass --url or set PGCQRS_SEMANTIC_SEARCH_STORE_URL")
 }

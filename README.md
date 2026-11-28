@@ -9,6 +9,7 @@ Provides a JSON event store with support for multi-tenancy and observability.
 *   **Multi-Tenancy**: separate streams for each client application or domain.
 *   **Security**: Support for TLS.
 *   **Observability**: Native OpenTelemetry (OTEL) instrumentation.
+*   **Semantic Search**: Vector-backed indexes with view-style worker pumps, query/version gRPC services, and co-hosted or standalone deployment (see [`docs/semantic-search.md`](docs/semantic-search.md)).
 
 ## Usage
 Launch a local development environment via Docker Compose with the following:
@@ -62,6 +63,12 @@ The `dev.sh` script provides fine-grained control over the development workflow:
 
 # Run both examples + integration tests
 ./dev.sh system_tests
+
+# Apply vector schema migrations with the DDL-capable dev DSN
+./dev.sh db-vector-dev
+
+# Run the semantic-search example in memory mode (no store URL in the app)
+./dev.sh semantic-search
 ```
 
 **Typical workflow**: Make code changes → `./dev.sh services` → `./dev.sh examples` or `./dev.sh integration` as needed.
@@ -75,8 +82,10 @@ The project contains several examples demonstrating different usage patterns in 
 *   **Watching**: Subscribing to streams (`examples/watch`)
 *   **Batching**: Batch query operations (`examples/queryBatch`)
 *   **View Projections**: Materialized views with typed handlers (`examples/view-projection`, `examples/view-projection-versioned`, `examples/view-projection-watch`) - requires gRPC transport
+*   **Semantic Search**: Bring-your-own embedding worker and vector query (`examples/semantic-search`) - memory, co-hosted, and standalone service modes
 
-A whole battery of examples are available via `./run-examples.sh` or `./dev.sh examples`.
+A whole battery of examples are available via `./run-examples.sh` or `./dev.sh examples`. The
+semantic-search example receives only service URLs; it never receives a vector-store DSN.
 
 # Contributing
 Pull requests are welcome.

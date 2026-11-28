@@ -297,12 +297,13 @@ func startListeners(ctx context.Context, cfg *Config, s *service, listenerErrors
 
 	if cfg.GRPCListener != nil {
 		grpcPortObj := &grpcPort{
-			config:        cfg.GRPCListener,
-			oldCore:       s.storage,
-			core:          s.repository,
-			bus:           s.bus,
-			consumerStore: s.consumerStore,
-			pool:          pool,
+			config:         cfg.GRPCListener,
+			oldCore:        s.storage,
+			core:           s.repository,
+			bus:            s.bus,
+			consumerStore:  s.consumerStore,
+			pool:           pool,
+			semanticConfig: cfg.SemanticSearch,
 		}
 		go func() {
 			listenerErrors <- grpcPortObj.Serve(ctx)

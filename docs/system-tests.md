@@ -50,11 +50,48 @@ run-unique base, not from wiping the database. Resetting the docker volume is an
 ## What each leg exercises
 
 - **memory + gRPC** (tests calling `skipHTTP`): consumer locks (`WaitForLock`, keepalive bind /
-  heartbeat-with-position / release), watches, view projections, and the embedding indexer.
-  HTTP exposes neither view nor lock connectivity (`v1.ViewConnectivity`, `v1.LockConnectivity`)
-  and the tests skip with that reason.
-- **http**: the query/service surface only.
+  heartbeat-with-position / release), watches, view projections, and semantic search (declared-kind
+  worker, pump/consumer lock, store/query RPCs, version waits). HTTP exposes neither view nor lock
+  connectivity (`v1.ViewConnectivity`, `v1.LockConnectivity`) and the tests skip with that reason.
+- **http**: the query/service surface only. A semantic-search query-only client can use
+  `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` to reach a dedicated endpoint; worker clients are rejected
+  because their pump still needs a pgcqrs memory/gRPC transport.
 - Subpackages `systest/batchr2` and `systest/meta` cover their protocol surfaces across all legs.
+
+## Client topologies and environment
+
+The semantic-search suite exercises the same contract in three client topologies (see
+`docs/semantic-search.md`):
+
+| Mode | Service | Client endpoint | What it proves |
+|------|---------|-----------------|----------------|
+| A | pgcqrs co-hosted | default pgcqrs gRPC connection, no override | default co-hosted path |
+| B | pgcqrs co-hosted | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the same co-hosted gRPC listener | override-first resolution and client-owned connection machinery only |
+| C | standalone `semantic-search` container | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the dedicated listener (host port 26003 in the dev stack) | dedicated service path |
+
+`integration-tests.sh` exports the transport variables below. Its docked run sets
+`PGCQRS_SEMANTIC_SEARCH_SERVICE_URL=localhost:26003`, so it covers modes A, B, and C; the local run
+leaves the override unset unless the caller supplies one:
+
+| Variable | Used for | Notes |
+|----------|----------|-------|
+| `PGCQRS_TEST_TRANSPORT` | System-test legs | `memory`, `http`, or `grpc`; unset means HTTP |
+| `PGCQRS_TEST_URL` | System-test legs | Service URL (pgcqrs gRPC for the grpc leg) |
+| `PGCQRS_TEST_APP_BASE` | System-test legs | Run-unique domain prefix |
+| `PGCQRS_SERVICE_TRANSPORT` | Example legs | `memory`, `http`, or `grpc` |
+| `PGCQRS_SERVICE_URL` | Example legs | pgcqrs endpoint; still required with a semantic-search override |
+| `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` | Example modes B/C | Client-only override, resolved before feature lookup; never a vector-store DSN |
+
+For example, with a co-hosted pgcqrs listener on 26001 and the standalone container on 26003:
+
+```bash
+PGCQRS_SERVICE_TRANSPORT=grpc PGCQRS_SERVICE_URL=localhost:26001 \
+  PGCQRS_SEMANTIC_SEARCH_SERVICE_URL=localhost:26003 \
+  go run ./examples/semantic-search
+```
+
+`./dev.sh examples` / `./run-examples.sh` run memory, A, B, and C; no example process receives a
+vector-store URL.
 
 ## Resume and handoff scenarios
 
@@ -71,14 +108,15 @@ Foundation (`systest/lock_grpc_test.go`, `systest/position_grpc_test.go`):
 
 Framework layer:
 
-- **Embedding** (`systest/embedding_test.go`): the indexer's full matrix — one-call wiring, typed
-  dispatch, store-position catch-up, predicate-scoped search, then the restart story: `Close` and
-  a second instance takes over the same index (lock released on shutdown over each wire, resuming
-  from the stored consumer position). This leg found two real defects on its first run
-  (2026-11-22): the pump's deferred release ran on the already-canceled shutdown context, and the
-  gRPC keepalive stream was bound to the acquiring context so cancellation tore it down before the
-  release landed — every gRPC indexer shutdown left its successor blocked up to the 30s TTL.
-  Both are fixed; this leg is their regression gate (handoff completes in tens of milliseconds).
+- **Semantic search** (`systest/semantic_search_test.go`): the declared-kind worker matrix —
+  lock acquisition, one event at a time through the pump, `ApplyMutations` (including `Skip`),
+  position advance, version/status reads, predicate-scoped search, deterministic replay, and
+  holder-label independence. The restart story closes a worker and lets a second instance take
+  over the same index: the PGCQRS consumer lock is released on shutdown over each wire and the
+  pump resumes from the stored consumer position, while the vector-store position is only version
+  state. This leg also guards the shared-pump fixes from 2026-11-22 (deferred release on a canceled
+  context and the gRPC keepalive stream bound to the acquiring context); handoff completes in tens
+  of milliseconds rather than waiting out the lock TTL.
 - **Views** (`systest/views_handoff_test.go`): the same handoff shape over the views pump —
   immediate takeover after `Close`, zero reprocessing on resume (the handler-dispatch count is
   asserted), which serves as the regression gate for the shared-pump fixes over the views path.

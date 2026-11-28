@@ -1,10 +1,13 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 func TestOpsListenerConfigDefaultsAndEnvOverrides(t *testing.T) {
@@ -26,4 +29,60 @@ func TestOpsListenerConfigDefaultsAndEnvOverrides(t *testing.T) {
 	assert.Equal(t, "0.0.0.0:9003", cfg2.OpsListener.Address)
 	require.NotNil(t, cfg2.OpsListener.Enabled)
 	assert.False(t, *cfg2.OpsListener.Enabled)
+}
+
+func TestSemanticSearchConfigDefaultsOff(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{}
+	cfg.LoadDefaults()
+	assert.False(t, cfg.SemanticSearch.Enabled)
+	assert.Empty(t, cfg.SemanticSearch.URL)
+	assert.False(t, cfg.SemanticSearch.Activated())
+}
+
+func TestSemanticSearchConfigRequiresURL(t *testing.T) {
+	t.Parallel()
+
+	cfg := SemanticSearchConfig{Enabled: true}
+	assert.False(t, cfg.Activated())
+}
+
+func TestSemanticSearchConfigEnvOverridesJSON(t *testing.T) {
+	cfg := &Config{}
+	require.NoError(t, json.Unmarshal([]byte(`{"semantic-search":{"enabled":false,"url":"json:pass@json:5432/json"}}`), &cfg))
+	assert.False(t, cfg.SemanticSearch.Activated())
+
+	t.Setenv("PGCQRS_SEMANTIC_SEARCH_ENABLED", "true")
+	t.Setenv("PGCQRS_SEMANTIC_SEARCH_STORE_URL", "env:pass@env:5432/vector?sslmode=disable")
+	cfg.SemanticSearch.ApplyEnv()
+
+	assert.True(t, cfg.SemanticSearch.Enabled)
+	assert.Equal(t, "env:pass@env:5432/vector?sslmode=disable", cfg.SemanticSearch.URL)
+	assert.True(t, cfg.SemanticSearch.Activated())
+}
+
+func TestGRPCPortRegistersSemanticSearchOnlyWhenActivated(t *testing.T) {
+	t.Parallel()
+
+	inactive := &grpcPort{}
+	inactiveServer := grpc.NewServer()
+	require.NoError(t, inactive.registerSemanticSearch(t.Context(), inactiveServer))
+	assert.Empty(t, inactiveServer.GetServiceInfo())
+	assert.Nil(t, inactive.semanticHost)
+
+	active := &grpcPort{semanticConfig: SemanticSearchConfig{
+		Enabled: true,
+		URL:     "pgcqrs:pgcqrs-password@127.0.0.1:5432/pgcqrs_vector?sslmode=disable",
+	}}
+	activeServer := grpc.NewServer()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, active.registerSemanticSearch(ctx, activeServer))
+	require.NotNil(t, active.semanticHost)
+	t.Cleanup(func() { require.NoError(t, active.semanticHost.Close()) })
+
+	services := activeServer.GetServiceInfo()
+	assert.Contains(t, services, "semanticsearch.v1.SemanticSearchStore")
+	assert.Contains(t, services, "semanticsearch.v1.SemanticSearchQuery")
 }

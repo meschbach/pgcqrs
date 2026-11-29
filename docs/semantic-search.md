@@ -4,7 +4,8 @@ Semantic search is a view-specialized indexer. Worker clients own the PGCQRS pum
 a separate store/query service owns vector state. This document covers the operator surface: URLs,
 activation, topologies, migrations, and the contract assumptions those choices depend on. See
 `docs/view-projections.md` for the shared pump model and `docs/system-tests.md` for test topology
-details.
+details. For application code, start with `pkg/indexer/semanticsearch/doc.go` and the runnable
+`examples/semantic-search/main.go`; this guide covers the operator surface.
 
 ## Contract and ownership
 

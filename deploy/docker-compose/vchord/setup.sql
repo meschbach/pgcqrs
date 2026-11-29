@@ -1,7 +1,7 @@
 -- Dev-stack roles for the vector database:
 --   * postgres (the container superuser) applies the schema: migration 000001
 --     creates extensions, which requires superuser. Operators hand this DSN
---     to ./migrator vector via --url or PGCQRS_SEMANTIC_SEARCH_STORE_URL;
+--     to ./migrator vector up via --url or PGCQRS_SEMANTIC_SEARCH_STORE_URL;
 --     the service uses a DML-only DSN for the pgcqrs app user. Static SQL
 --     cannot interpolate that variable, so the grants below stay explicit.
 --   * pgcqrs (the app user) is the runtime role: DML only, no DDL, no

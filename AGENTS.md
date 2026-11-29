@@ -277,8 +277,15 @@ Both are automatically run via `./dev.sh up` when the system tests stage execute
 ### Database Migrations
 
 ```bash
-# Run migrations (requires CFG_PRIMARY env var pointing to config file)
-./migrator primary
+# Run primary migrations (requires CFG_PRIMARY env var pointing to config file)
+./migrator primary up
+./migrator primary down
+./migrator primary version
+
+# Run semantic-search vector migrations (uses PGCQRS_SEMANTIC_SEARCH_STORE_URL or --url)
+./migrator vector up
+./migrator vector down
+./migrator vector version
 ```
 
 ## Code Style Guidelines

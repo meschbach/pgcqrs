@@ -25,7 +25,7 @@ services:
   # not the pgcqrs primary with extensions bolted on. Migration 000001 creates
   # the `vchord` extension, which stock postgres images lack — hence the
   # pinned tensorchord image. Roles: the container superuser (postgres) applies
-  # the schema via ./migrator vector --url; the app user (pgcqrs) holds only
+  # the schema via ./migrator vector up --url; the app user (pgcqrs) holds only
   # runtime DML — no DDL, no ownership. See vchord/setup.sql.
   vchord:
     image: tensorchord/vchord-postgres:pg18-v1.1.1

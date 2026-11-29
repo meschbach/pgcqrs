@@ -107,11 +107,11 @@ The semantic-search schema SHALL be created in a fresh or explicitly unwound vec
 The `semanticsearch` vector store SHALL own its VectorChord schema via embedded migrations applied by the migrator command with a DDL-capable DSN, not by service startup with the runtime app DSN. State SHALL be current-only with no history, tombstones, or background vacuum; deletes SHALL be immediate. One migration set SHALL be owned per vector database.
 
 #### Scenario: Migrator applies schema on deploy
-- **WHEN** an operator runs the vector migrator command with a DDL-capable vector database URL
+- **WHEN** an operator runs `./migrator vector up` with a DDL-capable vector database URL
 - **THEN** it applies the embedded vector migrations without requiring user-created DDL
 
 #### Scenario: Down migration unwinds the vector schema
-- **WHEN** an operator runs the vector migrator down command
+- **WHEN** an operator runs `./migrator vector down`
 - **THEN** the vector tables, indexes, and extensions created by the migrations are dropped
 
 #### Scenario: Delete is immediate

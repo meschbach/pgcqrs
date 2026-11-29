@@ -98,9 +98,9 @@ Linux binaries.
 
 ```bash
 export PGCQRS_SEMANTIC_SEARCH_STORE_URL='postgres:admin-secret@vchord:5432/pgcqrs_vector?sslmode=disable'
-./migrator vector                 # apply vector schema; --url '<DDL DSN>' also works
-./migrator vector-version         # report applied version
-./migrator vector-down            # unwind one migration
+./migrator vector up              # apply vector schema; --url '<DDL DSN>' also works
+./migrator vector version         # report applied version
+./migrator vector down            # unwind one migration
 ```
 
 Migrations are applied by the migrator command with a DDL-capable DSN, **never at service startup**
@@ -114,8 +114,8 @@ registrations, vectors, and positions from `embedding-*` indexes are discarded. 
 database or explicitly unwind the legacy schema:
 
 ```bash
-for _ in 1 2 3 4 5 6; do ./migrator vector-down; done
-./migrator vector                 # recreate the current schema, including positions keyed by consumer
+for _ in 1 2 3 4 5 6; do ./migrator vector down; done
+./migrator vector up              # recreate the current schema, including positions keyed by consumer
 ```
 
 `./dev.sh db-vector-dev` performs that full unwind when it detects an existing vector schema. After

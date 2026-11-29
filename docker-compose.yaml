@@ -13,7 +13,7 @@ services:
       OTEL_EXPORTER: grpc
       OTEL_SERVICE_NAME: "pgcqrs-migrator"
       ENV: "dev"
-    command: ["primary"]
+    command: ["primary", "up"]
     networks:
       - internal
       - platform

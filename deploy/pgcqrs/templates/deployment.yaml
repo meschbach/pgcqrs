@@ -41,7 +41,7 @@ spec:
           volumeMounts:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          command: ['/migrator','primary']
+          command: ['/migrator','primary','up']
       containers:
         - name: {{ .Chart.Name }}
           securityContext:

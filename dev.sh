@@ -37,7 +37,7 @@ function cmd_up() {
   (
   export PGCQRS_STORAGE_POSTGRES_URL=integ_tests:integ-tests-password@localhost:16003/integ_db?sslmode=disable
   export PGCQRS_INTEG_POSTGRES_URL=postgres:password1234@localhost:16003/postgres?sslmode=disable
-  go run ./cmd/migrator primary
+  go run ./cmd/migrator primary up
   go test -timeout 10s -count 1 ./pkg/... ./internal/...
   )
 
@@ -153,7 +153,7 @@ function cmd_db_rollback_integ() {
   echo
   (
   export PGCQRS_STORAGE_POSTGRES_URL=integ_tests:integ-tests-password@localhost:16003/integ_db?sslmode=disable
-  go run ./cmd/migrator down
+  go run ./cmd/migrator primary down
   )
 }
 
@@ -171,7 +171,7 @@ function cmd_db_rollback_dev() {
   echo
   (
   export PGCQRS_STORAGE_POSTGRES_URL=pgcqrs:pgcqrs-password@localhost:26113/pgcqrs_pg18?sslmode=disable
-  go run ./cmd/migrator down
+  go run ./cmd/migrator primary down
   )
 }
 
@@ -189,7 +189,7 @@ function cmd_db_integ_version() {
   echo
   (
   export PGCQRS_STORAGE_POSTGRES_URL=integ_tests:integ-tests-password@localhost:16003/integ_db?sslmode=disable
-  go run ./cmd/migrator version
+  go run ./cmd/migrator primary version
   )
 }
 
@@ -207,7 +207,7 @@ function cmd_db_dev_version() {
   echo
   (
   export PGCQRS_STORAGE_POSTGRES_URL=pgcqrs:pgcqrs-password@localhost:26113/pgcqrs_pg18?sslmode=disable
-  go run ./cmd/migrator version
+  go run ./cmd/migrator primary version
   )
 }
 
@@ -226,14 +226,14 @@ vectorAdminURL="postgres:password1234@localhost:26114/pgcqrs_vector?sslmode=disa
 function db_vector_migrate() {
   (
   export PGCQRS_SEMANTIC_SEARCH_STORE_URL="$vectorAdminURL"
-  version="$(go run ./cmd/migrator vector-version --url "$vectorAdminURL" | awk '/^Current version:/ {print $3; exit}')"
+  version="$(go run ./cmd/migrator vector version --url "$vectorAdminURL" | awk '/^Current version:/ {print $3; exit}')"
   if [[ "$version" =~ ^[0-9]+$ ]] && [ "$version" -ge 1 ] && [ "$version" -le 6 ]; then
     while [ "$version" -ge 1 ]; do
-      go run ./cmd/migrator vector-down --url "$vectorAdminURL"
+      go run ./cmd/migrator vector down --url "$vectorAdminURL"
       version=$((version - 1))
     done
   fi
-  go run ./cmd/migrator vector --url "$vectorAdminURL"
+  go run ./cmd/migrator vector up --url "$vectorAdminURL"
   )
 }
 
@@ -264,7 +264,7 @@ function cmd_db_vector_version() {
   echo
   (
   export PGCQRS_SEMANTIC_SEARCH_STORE_URL="$vectorAdminURL"
-  go run ./cmd/migrator vector-version --url "$vectorAdminURL"
+  go run ./cmd/migrator vector version --url "$vectorAdminURL"
   )
 }
 

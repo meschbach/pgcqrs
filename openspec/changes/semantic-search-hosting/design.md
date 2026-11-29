@@ -50,6 +50,13 @@ dimensions), no IDF/stemming/synonyms/context, repeated words dominate, and empt
 
 Rationale: importing the old package would couple the new service to a sealed `EmbedAction` vocabulary, name-only encoder lookup, and embedding-shaped errors/metrics, while the new contract needs dimension-aware scopes, a notifier, and new proto messages. Moving keeps the working VectorChord SQL and position semantics without preserving the obsolete plugin API. Migration ownership moves with the schema: `internal/migrator/migrator.go` SHALL import the new migrations package; one migration set per vector DB avoids `schema_migrations` collisions. Migrations SHALL be applied by the migrator command with a DDL-capable DSN, not by service startup with the runtime app DSN. The moved `positions` table SHALL be re-keyed from the legacy `index_id` uniqueness to the deterministic consumer name derived from `(domain, stream, index)`; this is internal schema mechanics required by the consumer-identity decision, not a compatibility surface. Down migrations SHALL unwind the re-keyed schema.
 
+### Decision: Migrator CLI uses nested repository verbs
+
+The operator surface SHALL be `./migrator primary up|down|version` and `./migrator vector up|down|version`.
+Flat forms (`primary`, `down`, `version`, `vector`, `vector-down`, `vector-version`) are retired. Rationale:
+the two repositories get identical rituals and the verb is explicit; the old flat family existed because vector
+was retrofitted beside the original primary commands. DSN rules are unchanged.
+
 ### Decision: View-specialized split: client pump, service store/search
 The semantic-search service does not watch PGCQRS. It owns vectorized storage and exposes `SemanticSearchStore` and `SemanticSearchQuery` gRPC services. The worker client owns the view-style pump.
 

@@ -28,7 +28,7 @@ func (b *memoryBackend) Search(
 ) (*SearchResults, error) {
 	position, missing, err := memoryPosition(ctx, b.store, index)
 	if err != nil {
-		return nil, translateError(ctx, err, index, encoding)
+		return nil, err
 	}
 	if missing && noVersionConstraint(cfg) {
 		return nil, &IndexNotFoundError{Index: index}
@@ -47,7 +47,7 @@ func (b *memoryBackend) Search(
 	}
 	results, err := b.store.Search(ctx, index, encoding, query, cfg.topK, cfg.minScore, cfg.predicates)
 	if err != nil {
-		return nil, translateError(ctx, err, index, encoding)
+		return nil, err
 	}
 	return &SearchResults{Results: results, Status: status, LastIndexedEventID: position, Encoding: encoding}, nil
 }
@@ -56,7 +56,7 @@ func (b *memoryBackend) Search(
 func (b *memoryBackend) Version(ctx context.Context, index Index) (int64, error) {
 	version, _, err := memoryPosition(ctx, b.store, index)
 	if err != nil {
-		return 0, translateError(ctx, err, index, Encoding{})
+		return 0, err
 	}
 	return version, nil
 }

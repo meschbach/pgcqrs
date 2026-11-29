@@ -11,6 +11,7 @@
 - [x] 1.7 Replace `backendKind` dispatch with an internal backend interface and separate gRPC/memory implementations. Resolve the backend once, remove per-call switches from worker/query clients, and update tests to assert the resolved implementation.
 - [x] 1.8 Document the client-side backend seam and implementation responsibilities in Go doc comments and the semantic-search guide, including connection/store ownership and in-process wait behavior.
 - [x] 1.9 Keep gRPC search wire shaping in `grpcBackend` by moving request construction, response parsing, and top-K validation out of `query.go`.
+- [x] 1.10 Relocate gRPC wire encoding, decoding, status, and error-translation helpers out of `client.go`, keep translation inside the gRPC backend, and move helper tests alongside the wire code.
 
 ## 2. v1 connectivity and client APIs
 

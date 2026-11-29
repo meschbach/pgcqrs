@@ -34,7 +34,10 @@ func (b *grpcBackend) Apply(ctx context.Context, index Index, eventID int64, out
 		return err
 	}
 	_, err = b.store.ApplyMutations(ctx, request)
-	return err
+	if err != nil {
+		return translateError(ctx, err, index, Encoding{})
+	}
+	return nil
 }
 
 // Search builds the wire request and parses typed results; version waits are

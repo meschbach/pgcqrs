@@ -178,9 +178,6 @@ func (c *workerClient) apply(ctx context.Context, eventID int64, outcome applyOu
 		span.End()
 	}()
 	err = c.backend.Apply(ctx, c.index, eventID, outcome)
-	if err != nil {
-		err = translateError(ctx, err, c.index, Encoding{})
-	}
 	return err
 }
 

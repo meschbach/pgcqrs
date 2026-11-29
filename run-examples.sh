@@ -6,11 +6,19 @@ set -e
 # Mode A (and the memory leg) must run without the client endpoint override.
 unset PGCQRS_SEMANTIC_SEARCH_SERVICE_URL
 
-function run_all() {
-    local skip_watch=$1
-    local skip_views=$2
-    local skip_embed=$3
+function should_skip() {
+    local target=$1
+    shift
+    local skip
+    for skip in "$@"; do
+        if [ "$skip" = "$target" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
+function run_all() {
     set -x
     go run ./examples/simple
     go run ./examples/bykind
@@ -19,7 +27,7 @@ function run_all() {
     go run ./examples/queryBatch
     go run ./examples/query2
     set +x
-    if [ "$skip_watch" != "no_watch" ]; then
+    if ! should_skip skip_watch "$@"; then
       set -x
       go run ./examples/watch
       set +x
@@ -27,14 +35,14 @@ function run_all() {
     set -x
     go run ./examples/readme
     set +x
-    if [ "$skip_views" != "no_views" ]; then
+    if ! should_skip skip_views "$@"; then
       set -x
       go run ./examples/view-projection
       go run ./examples/view-projection-versioned
       go run ./examples/view-projection-watch
       set +x
     fi
-    if [ "$skip_embed" != "no_embed" ]; then
+    if ! should_skip skip_semantic_search "$@"; then
       set -x
       go run ./examples/semantic-search
       set +x
@@ -55,7 +63,7 @@ echo "Running examples with memory"
 echo
 export PGCQRS_SERVICE_TRANSPORT="memory"
 export ENV="system_test.memory"
-run_all no_watch no_views run_embed
+run_all skip_watch skip_views
 
 echo
 echo "Running examples with HTTP"
@@ -64,7 +72,7 @@ export PGCQRS_SERVICE_TRANSPORT="http"
 export ENV="system_test.http"
 (
   export PGCQRS_SERVICE_URL=${PGCQRS_SERVICE_URL_HTTP:-http://localhost:9000}
-  run_all no_watch no_views no_embed
+  run_all skip_watch skip_views skip_semantic_search
 )
 
 echo
@@ -74,7 +82,7 @@ echo
 : "${PGCQRS_SERVICE_URL_GRPC:=localhost:9001}"
 export PGCQRS_SERVICE_URL="$PGCQRS_SERVICE_URL_GRPC"
 export PGCQRS_SERVICE_TRANSPORT="grpc"
-run_all no_watch run_views run_embed
+run_all skip_watch
 
 # Mode B: override points at the same co-hosted gRPC listener.
 run_semantic_search_override "$PGCQRS_SERVICE_URL_GRPC"

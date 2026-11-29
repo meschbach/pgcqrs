@@ -448,8 +448,9 @@ func TestWithWorkerValidationAndHTTPOverride(t *testing.T) {
 	_, err := WithWorker(ctx, sys, index, WithMemory(NewMemoryStore()))
 	var validation *ValidationError
 	require.ErrorAs(t, err, &validation)
-	_, err = WithWorker(ctx, sys, index, WithKinds("watched"))
-	require.ErrorContains(t, err, "WithMemory(store)")
+	worker, err := WithWorker(ctx, sys, index, WithKinds("watched"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 
 	noFeature := &v1.System{Transport: noFeatureTransport{}}
 	_, err = WithWorker(ctx, noFeature, index, WithKinds("watched"), WithMemory(NewMemoryStore()))
@@ -458,10 +459,14 @@ func TestWithWorkerValidationAndHTTPOverride(t *testing.T) {
 
 func TestWithWorkerOverrideRejectsHTTPLocks(t *testing.T) {
 	t.Parallel()
-	setServiceURL(t, "127.0.0.1:1")
-	sys := &v1.System{Transport: noFeatureTransport{}}
-	_, err := WithWorker(t.Context(), sys, testIndex("worker-http"),
-		WithKinds("watched"),
-		WithMemory(NewMemoryStore()))
+	cfg := &v1.Config{
+		TransportType:            v1.TransportTypeHTTP,
+		ServiceURL:               "http://127.0.0.1:1",
+		SemanticSearchServiceURL: "127.0.0.1:1",
+	}
+	sys, err := cfg.SystemFromConfig()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	_, err = WithWorker(t.Context(), sys, testIndex("worker-http"), WithKinds("watched"))
 	require.ErrorContains(t, err, "consumer locks require memory or gRPC")
 }

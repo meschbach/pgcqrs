@@ -67,10 +67,10 @@ func (h *StoreHandler) ApplyMutations(ctx context.Context, req *semanticsearchgr
 	return &semanticsearchgrpc.ApplyMutationsResponse{LastIndexedEventId: position}, nil
 }
 
-func mutationsFromRequest(req *semanticsearchgrpc.ApplyMutationsRequest) (*semanticsearch.Mutations, string, error) {
+func mutationsFromRequest(req *semanticsearchgrpc.ApplyMutationsRequest) (mutations *semanticsearch.Mutations, kind string, err error) {
 	switch outcome := req.GetOutcome().(type) {
 	case *semanticsearchgrpc.ApplyMutationsRequest_Mutations:
-		mutations, err := convertMutations(outcome.Mutations)
+		mutations, err = convertMutations(outcome.Mutations)
 		return mutations, "mutations", err
 	case *semanticsearchgrpc.ApplyMutationsRequest_Skip:
 		return &semanticsearch.Mutations{}, "skip", nil

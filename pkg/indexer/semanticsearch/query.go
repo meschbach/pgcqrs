@@ -5,28 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sync"
 	"time"
 
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
-	"google.golang.org/grpc"
 )
 
 // QueryClient is the read side of one index: vector search plus version reads.
 type queryClient struct {
-	index    Index
-	backend  backendKind
-	remote   semanticsearchpb.SemanticSearchQueryClient
-	store    Store
-	owned    *grpc.ClientConn
-	closeOne sync.Once
-	closeErr error
+	index   Index
+	backend backendKind
+	remote  semanticsearchpb.SemanticSearchQueryClient
+	store   Store
 }
 
-// WithQuery creates a query client for one index. Resolution prefers the
-// dedicated semantic-search endpoint, then the transport's gRPC feature or an
-// explicit WithMemory backend. No pgcqrs database credentials are required.
+// WithQuery creates a query client for one index. It uses the system's
+// semantic-search subsystem unless an explicit WithMemory backend is supplied.
+// No pgcqrs database credentials are required.
 func WithQuery(_ context.Context, sys *v1.System, index Index, opts ...QueryOption) (QueryClient, error) {
 	cfg := queryConfig{holder: ConsumerNameParts(index)}
 	for _, opt := range opts {
@@ -38,7 +33,7 @@ func WithQuery(_ context.Context, sys *v1.System, index Index, opts ...QueryOpti
 	if err != nil {
 		return nil, err
 	}
-	client := &queryClient{index: index, backend: backend.kind, store: backend.store, owned: backend.ownedConn}
+	client := &queryClient{index: index, backend: backend.kind, store: backend.store}
 	if backend.kind == backendGRPC {
 		client.remote = semanticsearchpb.NewSemanticSearchQueryClient(backend.conn)
 	}
@@ -269,15 +264,8 @@ func (c *queryClient) Version(ctx context.Context) (version int64, err error) {
 	return version, err
 }
 
-// Close releases only an endpoint-override connection this client owns. The
-// pgcqrs transport connection stays open for its own owner.
 func (c *queryClient) Close() error {
-	c.closeOne.Do(func() {
-		if c.owned != nil {
-			c.closeErr = c.owned.Close()
-		}
-	})
-	return c.closeErr
+	return nil
 }
 
 var _ QueryClient = (*queryClient)(nil)

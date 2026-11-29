@@ -53,9 +53,9 @@ run-unique base, not from wiping the database. Resetting the docker volume is an
   heartbeat-with-position / release), watches, view projections, and semantic search (declared-kind
   worker, pump/consumer lock, store/query RPCs, version waits). HTTP exposes neither view nor lock
   connectivity (`v1.ViewConnectivity`, `v1.LockConnectivity`) and the tests skip with that reason.
-- **http**: the query/service surface only. A semantic-search query-only client can use
-  `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` to reach a dedicated endpoint; worker clients are rejected
-  because their pump still needs a pgcqrs memory/gRPC transport.
+- **http**: the query/service surface only. A semantic-search query-only client can configure
+  `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` through `v1.Config` to reach a dedicated endpoint; worker
+  clients are rejected because their pump still needs a pgcqrs memory/gRPC transport.
 - Subpackages `systest/batchr2` and `systest/meta` cover their protocol surfaces across all legs.
 
 ## Client topologies and environment
@@ -66,7 +66,7 @@ The semantic-search suite exercises the same contract in three client topologies
 | Mode | Service | Client endpoint | What it proves |
 |------|---------|-----------------|----------------|
 | A | pgcqrs co-hosted | default pgcqrs gRPC connection, no override | default co-hosted path |
-| B | pgcqrs co-hosted | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the same co-hosted gRPC listener | override-first resolution and client-owned connection machinery only |
+| B | pgcqrs co-hosted | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the same co-hosted gRPC listener | config-driven subsystem resolution only |
 | C | standalone `semantic-search` container | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the dedicated listener (host port 26003 in the dev stack) | dedicated service path |
 
 `integration-tests.sh` exports the transport variables below. Its docked run sets
@@ -80,7 +80,7 @@ leaves the override unset unless the caller supplies one:
 | `PGCQRS_TEST_APP_BASE` | System-test legs | Run-unique domain prefix |
 | `PGCQRS_SERVICE_TRANSPORT` | Example legs | `memory`, `http`, or `grpc` |
 | `PGCQRS_SERVICE_URL` | Example legs | pgcqrs endpoint; still required with a semantic-search override |
-| `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` | Example modes B/C | Client-only override, resolved before feature lookup; never a vector-store DSN |
+| `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` | Example modes B/C | Client-only endpoint loaded into `v1.Config`; never a vector-store DSN |
 
 For example, with a co-hosted pgcqrs listener on 26001 and the standalone container on 26003:
 

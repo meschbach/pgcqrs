@@ -77,12 +77,12 @@ func prepareSearch(span trace.Span, req *semanticsearchgrpc.SearchRequest, index
 	return predicates, nil
 }
 
-func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrpc.SearchRequest, index semanticsearch.Index, encoding semanticsearch.Encoding, predicates map[string]any) (semanticsearchgrpc.SearchStatus, []semanticsearch.SearchResult, int64, error) {
-	position, _, err := storePosition(ctx, h.store, index)
+func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrpc.SearchRequest, index semanticsearch.Index, encoding semanticsearch.Encoding, predicates map[string]any) (status semanticsearchgrpc.SearchStatus, results []semanticsearch.SearchResult, position int64, err error) {
+	position, _, err = storePosition(ctx, h.store, index)
 	if err != nil {
 		return semanticsearchgrpc.SearchStatus_SEARCH_STATUS_OK, nil, 0, err
 	}
-	status, err := h.resolveWait(ctx, index, req, position)
+	status, err = h.resolveWait(ctx, index, req, position)
 	if err != nil {
 		return status, nil, 0, err
 	}
@@ -93,7 +93,7 @@ func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrp
 	if missing {
 		return missingSearchOutcome(index, req, status)
 	}
-	results, err := h.store.Search(ctx, index, encoding, req.GetQueryVector(), int(req.GetTopK()), minScore(req), predicates)
+	results, err = h.store.Search(ctx, index, encoding, req.GetQueryVector(), int(req.GetTopK()), minScore(req), predicates)
 	if err != nil {
 		return status, nil, 0, err
 	}
@@ -109,7 +109,7 @@ func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrp
 
 func missingSearchOutcome(
 	index semanticsearch.Index, req *semanticsearchgrpc.SearchRequest, status semanticsearchgrpc.SearchStatus,
-) (semanticsearchgrpc.SearchStatus, []semanticsearch.SearchResult, int64, error) {
+) (outStatus semanticsearchgrpc.SearchStatus, results []semanticsearch.SearchResult, position int64, err error) {
 	if status == semanticsearchgrpc.SearchStatus_SEARCH_STATUS_TIMEOUT || staleOnlyRequest(req) {
 		return status, []semanticsearch.SearchResult{}, 0, nil
 	}

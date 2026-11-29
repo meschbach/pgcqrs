@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/meschbach/pgcqrs/pkg/v1/query2"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/grpc"
 )
 
 // EventHandler is the BYO projection callback. It receives one declared-kind
@@ -37,16 +35,13 @@ type pumpHandle interface {
 }
 
 type workerClient struct {
-	index    Index
-	applyFn  func(context.Context, int64, applyOutcome) error
-	handler  EventHandler
-	pump     pumpHandle
-	cancel   context.CancelFunc
-	owned    *grpc.ClientConn
-	closeOne sync.Once
-	closeErr error
-	lastErr  atomic.Value
-	errChan  chan error
+	index   Index
+	applyFn func(context.Context, int64, applyOutcome) error
+	handler EventHandler
+	pump    pumpHandle
+	cancel  context.CancelFunc
+	lastErr atomic.Value
+	errChan chan error
 }
 
 // WithWorker creates a BYO worker for one index. It declares event kinds,
@@ -70,22 +65,21 @@ func WithWorker(ctx context.Context, sys *v1.System, index Index, opts ...Worker
 	}
 	applyFn, err := buildApply(backend, index)
 	if err != nil {
-		return nil, errors.Join(err, backend.close())
+		return nil, err
 	}
 	factory, err := buildPumpFactory(sys.Transport, cfg.holder, ConsumerNameParts(index), cfg.ttl)
 	if err != nil {
-		return nil, errors.Join(err, backend.close())
+		return nil, err
 	}
 	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
 	if err != nil {
-		return nil, errors.Join(err, backend.close())
+		return nil, err
 	}
 
 	client := &workerClient{
 		index:   index,
 		applyFn: applyFn,
 		handler: cfg.handler,
-		owned:   backend.ownedConn,
 		errChan: make(chan error, 1),
 	}
 	workerIndex := &workerIndexer{stream: stream, kinds: orderedKinds(cfg.kinds), handle: client.handle}
@@ -289,18 +283,11 @@ func (c *workerClient) State() indexer.PumpState {
 	return c.pump.State()
 }
 
-// Close stops the pump and closes an endpoint-override connection this client
-// owns. A pgcqrs transport connection is never closed here.
 func (c *workerClient) Close() error {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	c.closeOne.Do(func() {
-		if c.owned != nil {
-			c.closeErr = c.owned.Close()
-		}
-	})
-	return c.closeErr
+	return nil
 }
 
 // LastError returns the pump's terminal error, if any.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync"
 
 	"github.com/meschbach/pgcqrs/pkg/indexer"
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
@@ -70,10 +69,6 @@ type QueryClient interface {
 	Close() error
 }
 
-// envLock guards reads of the endpoint override so tests can pin the process
-// environment while parallel clients are being constructed.
-var envLock sync.Mutex
-
 type backendKind int
 
 const (
@@ -82,62 +77,29 @@ const (
 )
 
 type resolvedBackend struct {
-	kind      backendKind
-	conn      *grpc.ClientConn
-	ownedConn *grpc.ClientConn
-	store     Store
+	kind  backendKind
+	conn  *grpc.ClientConn
+	store Store
 }
 
-// resolveBackend applies the override before any other resolution so query-only
-// hosts can use an HTTP pgcqrs transport with a dedicated endpoint. An explicit
-// WithMemory store is then authoritative; transport features are consulted only
-// when neither an endpoint override nor an explicit store was supplied.
 func resolveBackend(sys *v1.System, store Store) (resolvedBackend, error) {
 	if sys == nil || sys.Transport == nil {
 		return resolvedBackend{}, errors.New("semantic search requires a pgcqrs system transport")
 	}
-	envLock.Lock()
-	override := v1.SemanticSearchServiceURL()
-	envLock.Unlock()
-	if override != "" {
-		conn, err := v1.DialGRPC(override)
-		if err != nil {
-			return resolvedBackend{}, fmt.Errorf("dial semantic search service: %w", err)
-		}
-		return resolvedBackend{kind: backendGRPC, conn: conn, ownedConn: conn}, nil
-	}
 	if store != nil {
 		return resolvedBackend{kind: backendMemory, store: store}, nil
 	}
-	return resolveTransport(sys.Transport, store)
-}
-
-func resolveTransport(transport v1.Transport, store Store) (resolvedBackend, error) {
-	feature, ok := transport.(v1.SemanticSearchFeature)
-	if !ok {
-		return resolvedBackend{}, fmt.Errorf(
-			"transport %T has no semantic-search connectivity; set PGCQRS_SEMANTIC_SEARCH_SERVICE_URL or supply WithMemory", transport)
+	subsystem, err := sys.SemanticSearch()
+	if err != nil {
+		return resolvedBackend{}, err
 	}
-	connectivity := feature.SemanticSearchConnectivity()
-	switch {
-	case connectivity.GRPC != nil:
-		return resolvedBackend{kind: backendGRPC, conn: connectivity.GRPC}, nil
-	case connectivity.Memory:
-		if store == nil {
-			return resolvedBackend{}, errors.New("memory semantic search requires WithMemory(store): the transport only advertises in-process connectivity")
-		}
-		return resolvedBackend{kind: backendMemory, store: store}, nil
-	default:
-		return resolvedBackend{}, fmt.Errorf("transport %T exposes no semantic-search backend (grpc or memory)", transport)
+	if conn := subsystem.GRPCConn(); conn != nil {
+		return resolvedBackend{kind: backendGRPC, conn: conn}, nil
 	}
-}
-
-// close releases only a connection the client dialed itself.
-func (b resolvedBackend) close() error {
-	if b.ownedConn == nil {
-		return nil
+	if subsystem.Store() != nil {
+		return resolvedBackend{kind: backendMemory, store: subsystem.Store()}, nil
 	}
-	return b.ownedConn.Close()
+	return resolvedBackend{}, errors.New("system exposes no semantic-search backend (grpc or memory)")
 }
 
 func wireScope(index Index) *semanticsearchpb.IndexScope {

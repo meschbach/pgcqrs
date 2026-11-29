@@ -286,9 +286,9 @@ func TestMemoryFirstWriteCreatesEncodingScope(t *testing.T) {
 	results, err := store.Search(t.Context(), index, encoding, []float32{1, 0, 0}, 10, 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"first"}, searchKeys(results))
-	state := store.indexes[ConsumerNameParts(index)]
-	require.NotNil(t, state)
-	assert.Len(t, state.encodings, 1)
+	position, err := store.Position(t.Context(), index)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), position)
 }
 
 func TestValidateVectorPadsWithoutMutatingInput(t *testing.T) {

@@ -56,7 +56,7 @@ func (s *PostgresStore) Apply(ctx context.Context, index Index, eventID int64, m
 			span.RecordError(problem)
 		}
 		span.End()
-		metricsSet().recordOperation(ctx, "apply", index, nil, problem)
+		metricsSet().RecordOperation(ctx, "apply", index, nil, problem)
 	}()
 
 	consumer := ConsumerNameParts(index)
@@ -96,10 +96,10 @@ func applyStagedMutations(ctx context.Context, tx pgx.Tx, index Index, consumer 
 // recordStagedMutations reports committed mutations with their encoding scopes.
 func recordStagedMutations(ctx context.Context, index Index, staged stagedPostgresMutations) {
 	for i := range staged.upserts {
-		metricsSet().recordMutation(ctx, index, staged.upserts[i].encoding, "upsert")
+		metricsSet().RecordMutation(ctx, index, staged.upserts[i].encoding, "upsert")
 	}
 	for i := range staged.deletes {
-		metricsSet().recordMutation(ctx, index, staged.deletes[i].encoding, "delete")
+		metricsSet().RecordMutation(ctx, index, staged.deletes[i].encoding, "delete")
 	}
 }
 
@@ -276,7 +276,7 @@ func (s *PostgresStore) Search(ctx context.Context, index Index, encoding Encodi
 			span.RecordError(problem)
 		}
 		span.End()
-		metricsSet().recordOperation(ctx, "search", index, &encoding, problem)
+		metricsSet().RecordOperation(ctx, "search", index, &encoding, problem)
 	}()
 
 	padded, err := ValidateVector(encoding, query)
@@ -397,7 +397,7 @@ func (s *PostgresStore) Position(ctx context.Context, index Index) (position int
 			span.RecordError(problem)
 		}
 		span.End()
-		metricsSet().recordOperation(ctx, "position", index, nil, problem)
+		metricsSet().RecordOperation(ctx, "position", index, nil, problem)
 	}()
 
 	consumer := ConsumerNameParts(index)

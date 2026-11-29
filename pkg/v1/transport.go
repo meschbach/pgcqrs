@@ -55,9 +55,9 @@ type LockWireFeature interface {
 }
 
 // SemanticSearchConnectivity describes how a Transport exposes semantic-search
-// store and query services. Memory is only a capability marker; the vector
-// backend is supplied explicitly by the client. A non-nil GRPC connection
-// points at the co-hosted pgcqrs listener by default.
+// store and query services. Memory indicates that the System owns an in-process
+// vector backend. A non-nil GRPC connection points at the co-hosted pgcqrs
+// listener by default.
 type SemanticSearchConnectivity struct {
 	GRPC   *grpc.ClientConn
 	Memory bool

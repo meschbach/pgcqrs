@@ -208,13 +208,13 @@ The co-hosted pgcqrs service and the dedicated standalone container SHALL expose
 - **THEN** store and query gRPC services are available with the same contract as standalone
 
 #### Scenario: Client targets standalone deployment
-- **WHEN** a client sets `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` to the dedicated standalone container endpoint
+- **WHEN** a client's `v1.Config` loads `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointing to the dedicated standalone container endpoint
 - **THEN** store and query gRPC services are available with the same contract as co-hosted
 
 #### Scenario: Client overrides to the co-hosted listener
 - **GIVEN** a co-hosted pgcqrs gRPC listener with semantic-search enabled
-- **WHEN** a client sets `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` to that same listener
-- **THEN** store and query gRPC services are available with the same contract and the client uses its own override connection
+- **WHEN** a client's `v1.Config` loads `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointing to that same listener
+- **THEN** store and query gRPC services are available with the same contract and the system owns the configured connection
 
 ### Requirement: Standalone service has published release images
 The release process SHALL cross-compile the standalone service binary for supported Linux architectures and package each binary into a versioned container image using the standalone Dockerfile. Published image tags SHALL include Docker Hub and GHCR names. The image ENTRYPOINT SHALL run the standalone semantic-search service with the same config/env contract as locally built images.

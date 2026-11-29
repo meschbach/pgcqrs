@@ -2,7 +2,6 @@ package semanticsearch
 
 import (
 	"context"
-	"os"
 	"sync"
 	"testing"
 
@@ -16,32 +15,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const serviceURLEnv = "PGCQRS_SEMANTIC_SEARCH_SERVICE_URL"
-
 var clientTestLock sync.Mutex
 
 func lockClientConstruction(t *testing.T) {
 	t.Helper()
 	clientTestLock.Lock()
 	t.Cleanup(func() { clientTestLock.Unlock() })
-}
-
-func setServiceURL(t *testing.T, value string) {
-	t.Helper()
-	lockClientConstruction(t)
-	envLock.Lock()
-	previous, present := os.LookupEnv(serviceURLEnv)
-	require.NoError(t, os.Setenv(serviceURLEnv, value))
-	envLock.Unlock()
-	t.Cleanup(func() {
-		envLock.Lock()
-		defer envLock.Unlock()
-		if present {
-			require.NoError(t, os.Setenv(serviceURLEnv, previous))
-			return
-		}
-		require.NoError(t, os.Unsetenv(serviceURLEnv))
-	})
 }
 
 type noFeatureTransport struct {
@@ -64,14 +43,20 @@ func (f *featureTransport) LockConnectivity() v1.LockConnectivity {
 
 func TestWithQueryWithoutFeatureUsesOverride(t *testing.T) {
 	t.Parallel()
-	setServiceURL(t, "127.0.0.1:1")
-	sys := &v1.System{Transport: noFeatureTransport{}}
+	cfg := &v1.Config{
+		TransportType:            v1.TransportTypeHTTP,
+		ServiceURL:               "http://127.0.0.1:1",
+		SemanticSearchServiceURL: "127.0.0.1:1",
+	}
+	sys, err := cfg.SystemFromConfig()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
 
 	client, err := WithQuery(t.Context(), sys, testIndex("override"))
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
-	require.NotNil(t, query.owned)
+	require.Equal(t, backendGRPC, query.backend)
 	require.NoError(t, client.Close())
 }
 
@@ -83,32 +68,54 @@ func TestWithQueryDefaultGRPCIsNotOwned(t *testing.T) {
 	transport := &featureTransport{Transport: v1.NewMemoryTransport(), conn: conn}
 	lockClientConstruction(t)
 
-	client, err := WithQuery(t.Context(), v1.NewSystem(transport), testIndex("feature-grpc"))
+	sys := v1.NewSystem(transport)
+	client, err := WithQuery(t.Context(), sys, testIndex("feature-grpc"))
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
 	require.Equal(t, backendGRPC, query.backend)
-	require.Nil(t, query.owned)
 	require.NoError(t, client.Close())
 }
 
-func TestWithQueryMemoryRequiresExplicitStore(t *testing.T) {
+func TestWithQueryMemoryAutoConfiguresStore(t *testing.T) {
 	t.Parallel()
 	lockClientConstruction(t)
 	sys := v1.NewSystem(v1.NewMemoryTransport())
 	t.Cleanup(func() { require.NoError(t, sys.Close()) })
-	index := testIndex("memory-explicit")
+	index := testIndex("memory-auto")
 
-	_, err := WithQuery(t.Context(), sys, index)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "WithMemory(store)")
-
-	client, err := WithQuery(t.Context(), sys, index, WithMemory(NewMemoryStore()))
+	client, err := WithQuery(t.Context(), sys, index)
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
 	require.Equal(t, backendMemory, query.backend)
 	require.NoError(t, client.Close())
+}
+
+func TestWithQueryMemoryClientsShareSystemStore(t *testing.T) {
+	t.Parallel()
+	lockClientConstruction(t)
+	sys := v1.NewSystem(v1.NewMemoryTransport())
+	t.Cleanup(func() { require.NoError(t, sys.Close()) })
+	index := testIndex("memory-shared")
+
+	vector := make([]float32, 384)
+	vector[0] = 1
+	encoding := Encoding{Encoder: "fnv1a", Dimension: 384}
+
+	worker, err := WithWorker(t.Context(), sys, index, WithKinds("watched"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+	require.NoError(t, worker.Apply(t.Context(), 1, &Mutations{
+		Upserts: []Upsert{{Key: "a", Encoding: encoding, Vector: vector}},
+	}))
+
+	query, err := WithQuery(t.Context(), sys, index)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, query.Close()) })
+	results, err := query.Search(t.Context(), encoding, vector)
+	require.NoError(t, err)
+	require.Len(t, results.Results, 1)
 }
 
 func TestWithQueryExplicitMemoryIgnoresMissingTransportFeature(t *testing.T) {

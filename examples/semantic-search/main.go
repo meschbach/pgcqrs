@@ -95,12 +95,7 @@ func main() {
 			return projectIncident(encoder, envelope, raw)
 		}),
 	}
-	queryOpts := []semanticsearch.QueryOption{}
-	if cfg.TransportType == v1.TransportTypeMemory {
-		store := semanticsearch.NewMemoryStore()
-		workerOpts = append(workerOpts, semanticsearch.WithMemory(store))
-		queryOpts = append(queryOpts, semanticsearch.WithMemory(store))
-	}
+	var queryOpts []semanticsearch.QueryOption
 
 	worker, err := semanticsearch.WithWorker(ctx, sys, index, workerOpts...)
 	if err != nil {

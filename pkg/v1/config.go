@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/meschbach/go-junk-bucket/pkg"
@@ -24,6 +25,9 @@ type Config struct {
 
 	// ServiceURL is the URL to connect to for the HTTP service layer
 	ServiceURL string `json:"service-url"`
+
+	// SemanticSearchServiceURL is the dedicated semantic-search gRPC endpoint.
+	SemanticSearchServiceURL string `json:"semantic-search-service-url"`
 }
 
 // NewConfig creates a new client configuration with default values.
@@ -43,6 +47,7 @@ func (c *Config) LoadEnv() *Config {
 func (c *Config) LoadEnvWithPrefix(prefix string) *Config {
 	c.ServiceURL = pkg.EnvOrDefault(prefix+"PGCQRS_SERVICE_URL", c.ServiceURL)
 	c.TransportType = pkg.EnvOrDefault(prefix+"PGCQRS_SERVICE_TRANSPORT", c.TransportType)
+	c.SemanticSearchServiceURL = pkg.EnvOrDefault(prefix+"PGCQRS_SEMANTIC_SEARCH_SERVICE_URL", c.SemanticSearchServiceURL)
 	fmt.Printf("Using %q for service transport\n", c.TransportType)
 	return c
 }
@@ -66,7 +71,16 @@ func (c *Config) SystemFromConfig() (*System, error) {
 	default:
 		return nil, &UnknownTransportError{TransportType: c.TransportType}
 	}
-	return NewSystem(physical), nil
+	sys := NewSystem(physical)
+	if c.SemanticSearchServiceURL == "" {
+		return sys, nil
+	}
+	conn, err := DialGRPC(c.SemanticSearchServiceURL)
+	if err != nil {
+		return nil, errors.Join(err, physical.Close())
+	}
+	sys.setSemanticSearchSubsystem(newSemanticSearchSubsystem(conn, nil, true))
+	return sys, nil
 }
 
 // UnknownTransportError represents an error for an unrecognized transport type.

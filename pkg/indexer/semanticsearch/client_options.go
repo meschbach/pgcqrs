@@ -37,9 +37,8 @@ type clientOptionFunc func(*workerConfig, *queryConfig)
 func (f clientOptionFunc) applyWorker(c *workerConfig) { f(c, nil) }
 func (f clientOptionFunc) applyQuery(c *queryConfig)   { f(nil, c) }
 
-// WithMemory supplies the vector backend for memory connectivity. Memory
-// transports only advertise the in-process capability marker; without this
-// option client construction fails with a clear error.
+// WithMemory overrides the system-configured vector backend. Memory systems
+// auto-configure an in-memory backend shared by their worker and query clients.
 func WithMemory(store Store) ClientOption {
 	return clientOptionFunc(func(worker *workerConfig, query *queryConfig) {
 		if worker != nil {

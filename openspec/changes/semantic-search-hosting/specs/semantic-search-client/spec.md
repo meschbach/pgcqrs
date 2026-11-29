@@ -7,7 +7,7 @@ Defines client APIs for declaring event interest, running a view-style BYO embed
 ## ADDED Requirements
 
 ### Requirement: Clients use semantic-search connectivity with view-like responsibilities
-Application search clients SHALL operate through semantic-search connectivity resolved from configuration or an explicit endpoint. Worker clients SHALL also use the application's PGCQRS transport for pump and consumer lock. No client SHALL require a vector database DSN or PGCQRS database credentials; the explicit endpoint permits query-only clients without a PGCQRS endpoint.
+Application search clients SHALL operate through the semantic-search subsystem returned by `v1.System.SemanticSearch()`, resolved from the system configuration. Worker clients SHALL also use the application's PGCQRS transport for pump and consumer lock. No client SHALL require a vector database DSN or PGCQRS database credentials; the configured endpoint permits query-only clients without a PGCQRS endpoint.
 
 #### Scenario: Remote query client uses semantic-search endpoint
 - **WHEN** an application configures remote semantic-search connectivity via `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL`
@@ -22,56 +22,56 @@ Application search clients SHALL operate through semantic-search connectivity re
 - **THEN** it reuses the pgcqrs transport gRPC connection for store/search calls and requires that endpoint but no PGCQRS database credentials
 
 #### Scenario: In-process client uses memory connectivity
-- **WHEN** tests run with in-memory semantic-search connectivity and an explicit memory backend option
+- **WHEN** tests run with in-memory semantic-search connectivity configured through the system
 - **THEN** they can execute worker and query operations through the same client interface without network setup
 
 ### Requirement: semanticsearch clients resolve connectivity like views
-The framework SHALL provide `semanticsearch.WithWorker` and `semanticsearch.WithQuery` entry points mirroring `views.With`. They SHALL resolve connectivity from a `v1.SemanticSearchFeature` or an override resolved before feature lookup, and return domain-facing clients rather than wire passthroughs. Workers run the pump synchronously; query clients issue search/version calls. HTTP is unsupported for workers and default feature-backed calls, but the override permits query-only HTTP clients.
+The framework SHALL provide `semanticsearch.WithWorker` and `semanticsearch.WithQuery`, mirroring `views.With`. They SHALL resolve domain-facing clients from `v1.System.SemanticSearch()`, with explicit `WithMemory(...)` as the only override. Workers run the pump synchronously; query clients issue search/version calls. HTTP is unsupported for workers and default feature-backed calls, but a configured endpoint permits query-only HTTP clients.
 
 #### Scenario: gRPC transport resolves through pgcqrs connection by default
 - **GIVEN** a system whose transport exposes gRPC semantic-search connectivity
 - **WHEN** a semanticsearch client is created without a semantic-search endpoint override
 - **THEN** it uses the pgcqrs transport gRPC connection for semantic-search calls
 
-#### Scenario: Memory transport requires explicit memory backend
-- **GIVEN** a memory transport that advertises the in-process semantic-search capability marker but owns no vector backend
-- **WHEN** a semanticsearch client is created without an explicit memory backend option
-- **THEN** it returns a clear error indicating the semantic-search vector backend must be supplied
+#### Scenario: Memory system auto-configures one shared backend
+- **GIVEN** a system whose memory transport reports in-process semantic-search connectivity
+- **WHEN** worker and query clients are created from that system
+- **THEN** they share the in-memory backend owned by `v1.System.SemanticSearch()`
 
-#### Scenario: Memory transport uses explicit memory backend
-- **GIVEN** a system whose transport reports in-process semantic-search connectivity
-- **WHEN** a semanticsearch client is created with an explicit semantic-search memory backend option
-- **THEN** it returns a client backed by that in-process backend
+#### Scenario: Explicit memory backend overrides the configured subsystem
+- **GIVEN** a system with a configured semantic-search subsystem
+- **WHEN** a semanticsearch client is created with an explicit memory backend option
+- **THEN** it uses that backend instead of the configured one
 
 #### Scenario: Unsupported transport fails clearly
 - **WHEN** a semanticsearch client is created with a transport that does not expose semantic-search connectivity
 - **THEN** it returns a clear error naming the unsupported transport
 
-#### Scenario: Endpoint override works without transport feature
+#### Scenario: Configured endpoint works without transport feature
 - **GIVEN** an HTTP transport with no semantic-search feature
-- **WHEN** `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` is set
-- **THEN** the query client dials that endpoint and query operations proceed over gRPC
+- **WHEN** `v1.Config` loads `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` into the system
+- **THEN** the query client uses the system-owned endpoint connection and query operations proceed over gRPC
 
 #### Scenario: Worker and query clients are separate
 - **WHEN** an application needs both embedding and search
 - **THEN** it creates one worker client and one query client through their respective entry points
 
 ### Requirement: Dedicated semantic-search endpoint override is explicit
-Clients SHALL default to the pgcqrs gRPC endpoint for co-hosted semantic search. When `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` is set, clients SHALL dial that dedicated gRPC endpoint instead, including a standalone semantic-search container. Override connections SHALL be client-owned and closed by client close, with `PGCQRS_GRPC_CA` TLS. This name is distinct from the service's `semantic-search.url` store configuration.
+Clients SHALL default to the pgcqrs gRPC endpoint for co-hosted semantic search. When `v1.Config` loads `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL`, `v1.System.SemanticSearch()` SHALL use that dedicated gRPC endpoint instead, including a standalone semantic-search container. That connection SHALL be system-owned and closed with `v1.System.Close()`, with `PGCQRS_GRPC_CA` TLS. This name is distinct from the service's `semantic-search.url` store configuration.
 
-#### Scenario: Environment override dials dedicated endpoint
-- **WHEN** `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` is set
-- **THEN** the semantic-search client dials that endpoint instead of reusing the pgcqrs transport connection
+#### Scenario: Configured override dials dedicated endpoint
+- **WHEN** `v1.Config` loads `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL`
+- **THEN** `v1.System.SemanticSearch()` uses that endpoint instead of reusing the pgcqrs transport connection
 
-#### Scenario: Override connection lifecycle is client-owned
-- **GIVEN** a client created with a dedicated semantic-search endpoint override
-- **WHEN** the client is closed
-- **THEN** it closes the override gRPC connection it owns and does not close the pgcqrs transport connection
+#### Scenario: Override connection lifecycle is system-owned
+- **GIVEN** a system configured with a dedicated semantic-search endpoint override
+- **WHEN** the system is closed
+- **THEN** it closes the override gRPC connection it owns along with its pgcqrs transport
 
 #### Scenario: Override can target the co-hosted listener
 - **GIVEN** a co-hosted pgcqrs gRPC listener with semantic-search enabled
-- **WHEN** `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` points to that same listener
-- **THEN** the client creates its own connection to that listener and store/query calls succeed without application code changes
+- **WHEN** `v1.Config` loads `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointing to that same listener
+- **THEN** the system creates its own connection to that listener and store/query calls succeed without application code changes
 
 #### Scenario: Clients do not require vector-store configuration
 - **WHEN** an application targets either co-hosted or standalone semantic search through a service URL
@@ -133,7 +133,7 @@ Clients SHALL default to the pgcqrs gRPC endpoint for co-hosted semantic search.
 - **THEN** the callback emits the same mutations for `(scope, 100)` so last-write-wins replay converges
 
 #### Scenario: HTTP worker remains unsupported with an override
-- **GIVEN** an HTTP-transport host with `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` set
+- **GIVEN** an HTTP-transport host whose `v1.Config` loaded `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL`
 - **WHEN** a query client and a worker client are created
 - **THEN** the query client operates over the override while the worker client fails clearly because HTTP cannot back pump/watch or consumer locks
 

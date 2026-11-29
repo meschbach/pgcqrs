@@ -40,7 +40,7 @@ Keep these three names distinct; none is an alias for another.
 | Name | Used by | Meaning and constraints |
 |------|---------|-------------------------|
 | `PGCQRS_SERVICE_URL` (pgcqrs HTTP/gRPC service listener) | Workers and default gRPC query clients | Existing PGCQRS gRPC endpoint for pump, watch, and consumer lock, and the default semantic-search endpoint when co-hosted. Co-hosted clients need no semantic-specific override, but they still need the pgcqrs endpoint and its credentials/CAs as applicable. |
-| `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` | Clients only | Client endpoint override for a dedicated semantic-search gRPC listener. Resolved before feature lookup, so it permits query-only clients on HTTP hosts (workers still require a pgcqrs memory/gRPC transport). Each client owns and closes that connection, reusing `PGCQRS_GRPC_CA` TLS settings. Distinct from the service's store URL. |
+| `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` | Clients only | Client endpoint override loaded by `v1.Config`, used to configure the `System`'s semantic-search subsystem before any client is created. It permits query-only clients on HTTP hosts (workers still require a pgcqrs memory/gRPC transport). The `System` owns and closes that connection, reusing `PGCQRS_GRPC_CA` TLS settings. Distinct from the service's store URL. |
 | `semantic-search.url` / `PGCQRS_SEMANTIC_SEARCH_STORE_URL` | Service and migrator only | Vector-store DSN. The migrator uses a DDL-capable DSN; runtime uses a DML-capable DSN; distinct credentials per phase are allowed. Never reuse the primary PGCQRS database URL. Same physical database server with a different schema is user-managed and is not implicitly supported. |
 
 Example applications receive **no** store URL in any topology; they use service URLs only.
@@ -81,9 +81,9 @@ The `semantic-search` JSON block lives beside `storage` in the pgcqrs config:
 
 | Mode | Service process | Client semantic endpoint | Purpose |
 |------|-----------------|--------------------------|---------|
-| Memory | In-process backend supplied with `WithMemory(...)` | None | Unit tests and simple hosts |
+| Memory | `v1.System.SemanticSearch()` auto-configures one shared in-process backend | None | Unit tests and simple hosts |
 | A | pgcqrs co-hosted | Default pgcqrs gRPC connection, no override | Default co-hosted path |
-| B | pgcqrs co-hosted | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the same co-hosted gRPC listener | Override-first resolution and client-owned connection machinery only, not a second deployment |
+| B | pgcqrs co-hosted | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the same co-hosted gRPC listener | Configured-subsystem resolution only, not a second deployment |
 | C | Standalone `semantic-search` service | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` pointed at the dedicated listener | Dedicated deployment boundary |
 
 The dev Compose stack includes a `semantic-search` container publishing gRPC on host port `26003`

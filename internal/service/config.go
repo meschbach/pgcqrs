@@ -40,7 +40,7 @@ func (c *SemanticSearchConfig) ApplyEnv() {
 }
 
 // Activated reports whether semantic-search services should be registered.
-func (c SemanticSearchConfig) Activated() bool {
+func (c *SemanticSearchConfig) Activated() bool {
 	return c.Enabled && c.URL != ""
 }
 

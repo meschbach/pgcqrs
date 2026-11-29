@@ -2,6 +2,9 @@ package semanticsearch
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
 
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
 	"google.golang.org/grpc"
@@ -48,6 +51,79 @@ func (b *grpcBackend) Search(
 		return nil, translateError(ctx, err, index, encoding)
 	}
 	return parseSearchResponse(response, encoding)
+}
+
+func buildSearchRequest(index Index, encoding Encoding, query []float32, cfg searchConfig) (*semanticsearchpb.SearchRequest, error) {
+	wireEncodingValue, err := wireEncoding(encoding)
+	if err != nil {
+		return nil, err
+	}
+	predicates, err := marshalObject(cfg.predicates, "predicates_json")
+	if err != nil {
+		return nil, err
+	}
+	topK, err := wireTopK(cfg.topK)
+	if err != nil {
+		return nil, err
+	}
+	request := &semanticsearchpb.SearchRequest{
+		Scope:          wireScope(index),
+		Encoding:       wireEncodingValue,
+		QueryVector:    query,
+		TopK:           topK,
+		PredicatesJson: predicates,
+		AfterVersion:   cfg.after,
+	}
+	if cfg.minScore != 0 {
+		request.MinScore = &cfg.minScore
+	}
+	if cfg.hasUntil {
+		request.UntilVersion = cfg.until
+		request.TimeoutMs = cfg.timeout.Milliseconds()
+		request.AfterVersion = 0
+	}
+	return request, nil
+}
+
+func wireTopK(topK int) (int32, error) {
+	if topK < 0 || topK > math.MaxInt32 {
+		return 0, &ValidationError{Message: fmt.Sprintf("invalid top_k %d", topK)}
+	}
+	return int32(topK), nil
+}
+
+func parseSearchResponse(response *semanticsearchpb.SearchResponse, requested Encoding) (*SearchResults, error) {
+	if response == nil {
+		return nil, errors.New("semantic search returned an empty response")
+	}
+	status, err := wireStatus(response.GetStatus())
+	if err != nil {
+		return nil, err
+	}
+	results := make([]SearchResult, 0, len(response.GetResults()))
+	for _, row := range response.GetResults() {
+		metadata, err := unmarshalObject(row.GetMetadataJson(), "metadata_json")
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, SearchResult{
+			EventID:  row.GetEventId(),
+			Key:      row.GetKey(),
+			Text:     row.GetText(),
+			Metadata: metadata,
+			Score:    row.GetScore(),
+		})
+	}
+	encodingOut := requested
+	if response.GetEncoding() != nil {
+		encodingOut = domainEncoding(response.GetEncoding())
+	}
+	return &SearchResults{
+		Results:            results,
+		Status:             status,
+		LastIndexedEventID: response.GetLastIndexedEventId(),
+		Encoding:           encodingOut,
+	}, nil
 }
 
 // Version reports the service's last indexed event ID.

@@ -139,6 +139,9 @@ func (b *grpcBackend) Version(ctx context.Context, index Index) (int64, error) {
 }
 
 func applyRequest(index Index, eventID int64, outcome applyOutcome) (*semanticsearchpb.ApplyMutationsRequest, error) {
+	if err := outcome.validate(); err != nil {
+		return nil, err
+	}
 	request := &semanticsearchpb.ApplyMutationsRequest{Scope: wireScope(index), EventId: eventID}
 	if outcome.skip {
 		request.Outcome = &semanticsearchpb.ApplyMutationsRequest_Skip{Skip: &semanticsearchpb.Skip{Reason: outcome.reason}}

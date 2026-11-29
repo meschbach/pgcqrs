@@ -15,6 +15,9 @@ type memoryBackend struct {
 
 // Apply normalizes skip and empty outcomes so the store advances position.
 func (b *memoryBackend) Apply(ctx context.Context, index Index, eventID int64, outcome applyOutcome) error {
+	if err := outcome.validate(); err != nil {
+		return err
+	}
 	mutations := outcome.mutations
 	if outcome.skip || mutations == nil {
 		mutations = &Mutations{}

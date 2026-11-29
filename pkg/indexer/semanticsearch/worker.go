@@ -27,6 +27,16 @@ type applyOutcome struct {
 	reason    string
 }
 
+func (o applyOutcome) validate() error {
+	if !o.skip || o.mutations == nil {
+		return nil
+	}
+	if len(o.mutations.Upserts) == 0 && len(o.mutations.Deletes) == 0 {
+		return nil
+	}
+	return &ValidationError{Message: "skip outcome cannot carry mutations"}
+}
+
 type pumpHandle interface {
 	RunWithDomainStream(ctx context.Context, domain, stream string) error
 	State() indexer.PumpState

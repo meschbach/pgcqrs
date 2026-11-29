@@ -437,6 +437,26 @@ func TestApplyRequestShaping(t *testing.T) {
 	require.ErrorAs(t, err, &validation)
 }
 
+func TestApplyOutcomeRejectsSkipWithMutations(t *testing.T) {
+	t.Parallel()
+	index := testIndex("skip-conflict")
+	outcome := applyOutcome{
+		mutations: &Mutations{Upserts: []Upsert{{Key: "unexpected"}}},
+		skip:      true,
+		reason:    "no text",
+	}
+
+	var validation *ValidationError
+	require.ErrorAs(t, outcome.validate(), &validation)
+
+	_, err := applyRequest(index, 1, outcome)
+	require.ErrorAs(t, err, &validation)
+
+	backend := &memoryBackend{store: NewMemoryStore()}
+	err = backend.Apply(t.Context(), index, 2, outcome)
+	require.ErrorAs(t, err, &validation)
+}
+
 func TestWithWorkerValidationAndHTTPOverride(t *testing.T) {
 	t.Parallel()
 	lockClientConstruction(t)

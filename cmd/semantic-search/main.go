@@ -14,7 +14,7 @@ import (
 	"github.com/meschbach/go-junk-bucket/pkg/files"
 	"github.com/meschbach/go-junk-bucket/pkg/observability"
 	"github.com/meschbach/pgcqrs/internal/service"
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/host"
+	semanticsearchservice "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/service"
 	"github.com/spf13/cobra"
 )
 
@@ -65,11 +65,13 @@ func serve(cmd *cobra.Command, _ []string) (problem error) {
 		problem = errors.Join(problem, component.ShutdownGracefully(shutdownCtx))
 	}()
 
-	h, err := host.New(ctx, host.Config{StoreURL: "postgres://" + cfg.SemanticSearch.URL})
+	searchRuntime, err := semanticsearchservice.NewRuntime(ctx, semanticsearchservice.RuntimeConfig{
+		StoreURL: "postgres://" + cfg.SemanticSearch.URL,
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { problem = errors.Join(problem, h.Close()) }()
+	defer func() { problem = errors.Join(problem, searchRuntime.Close()) }()
 
 	address := pkg.EnvOrDefault("PGCQRS_SEMANTIC_SEARCH_LISTENER_ADDRESS", "0.0.0.0:9003")
 	listener, err := net.Listen("tcp", address)
@@ -77,5 +79,5 @@ func serve(cmd *cobra.Command, _ []string) (problem error) {
 		return err
 	}
 	fmt.Printf("semantic-search gRPC listening on %s\n", listener.Addr())
-	return h.Serve(listener)
+	return searchRuntime.Serve(listener)
 }

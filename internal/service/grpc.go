@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	storage2 "github.com/meschbach/pgcqrs/internal/service/storage"
 	svviews "github.com/meschbach/pgcqrs/internal/service/views"
-	semanticsearchhost "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/host"
+	semanticsearchservice "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/service"
 	"github.com/meschbach/pgcqrs/pkg/indexer/views"
 	vgrpc "github.com/meschbach/pgcqrs/pkg/indexer/views/grpc"
 	"github.com/meschbach/pgcqrs/pkg/ipc"
@@ -286,14 +286,14 @@ func (g *grpcQuery) processWatchResults(ctx context.Context, ops []storage2.Oper
 
 // grpcPort exports a Command and Query grpc with the specified configuration
 type grpcPort struct {
-	config         *GRPCListenerConfig
-	oldCore        *storage
-	core           *storage2.Repository
-	bus            *bus
-	consumerStore  *storage2.ConsumerStore
-	pool           *pgxpool.Pool
-	semanticConfig SemanticSearchConfig
-	semanticHost   *semanticsearchhost.Host
+	config          *GRPCListenerConfig
+	oldCore         *storage
+	core            *storage2.Repository
+	bus             *bus
+	consumerStore   *storage2.ConsumerStore
+	pool            *pgxpool.Pool
+	semanticConfig  SemanticSearchConfig
+	semanticRuntime *semanticsearchservice.Runtime
 }
 
 func (g *grpcPort) Serve(ctx context.Context) (problem error) {
@@ -301,8 +301,8 @@ func (g *grpcPort) Serve(ctx context.Context) (problem error) {
 		return suture.ErrDoNotRestart
 	}
 	defer func() {
-		if g.semanticHost != nil {
-			problem = errors.Join(problem, g.semanticHost.Close())
+		if g.semanticRuntime != nil {
+			problem = errors.Join(problem, g.semanticRuntime.Close())
 		}
 	}()
 
@@ -358,14 +358,14 @@ func (g *grpcPort) registerSemanticSearch(ctx context.Context, server *grpc.Serv
 	if !g.semanticConfig.Activated() {
 		return nil
 	}
-	host, err := semanticsearchhost.New(ctx, semanticsearchhost.Config{
+	searchRuntime, err := semanticsearchservice.NewRuntime(ctx, semanticsearchservice.RuntimeConfig{
 		StoreURL: "postgres://" + g.semanticConfig.URL,
 	})
 	if err != nil {
 		return err
 	}
-	g.semanticHost = host
-	host.Register(server)
+	g.semanticRuntime = searchRuntime
+	searchRuntime.Register(server)
 	return nil
 }
 

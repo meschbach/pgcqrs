@@ -69,7 +69,7 @@ func TestGRPCPortRegistersSemanticSearchOnlyWhenActivated(t *testing.T) {
 	inactiveServer := grpc.NewServer()
 	require.NoError(t, inactive.registerSemanticSearch(t.Context(), inactiveServer))
 	assert.Empty(t, inactiveServer.GetServiceInfo())
-	assert.Nil(t, inactive.semanticHost)
+	assert.Nil(t, inactive.semanticRuntime)
 
 	active := &grpcPort{semanticConfig: SemanticSearchConfig{
 		Enabled: true,
@@ -79,8 +79,8 @@ func TestGRPCPortRegistersSemanticSearchOnlyWhenActivated(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	require.NoError(t, active.registerSemanticSearch(ctx, activeServer))
-	require.NotNil(t, active.semanticHost)
-	t.Cleanup(func() { require.NoError(t, active.semanticHost.Close()) })
+	require.NotNil(t, active.semanticRuntime)
+	t.Cleanup(func() { require.NoError(t, active.semanticRuntime.Close()) })
 
 	services := activeServer.GetServiceInfo()
 	assert.Contains(t, services, "semanticsearch.v1.SemanticSearchStore")

@@ -1,4 +1,4 @@
-package host_test
+package service_test
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"time"
 
 	semanticsearchgrpc "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/host"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -19,25 +19,25 @@ const (
 	queryService = "semanticsearch.v1.SemanticSearchQuery"
 )
 
-func TestNewRequiresStoreURL(t *testing.T) {
+func TestNewRuntimeRequiresStoreURL(t *testing.T) {
 	t.Parallel()
 
-	h, err := host.New(t.Context(), host.Config{})
+	r, err := service.NewRuntime(t.Context(), service.RuntimeConfig{})
 	require.Error(t, err)
-	assert.Nil(t, h)
+	assert.Nil(t, r)
 }
 
-func TestMemoryHostWithoutURLRegistersBothServices(t *testing.T) {
+func TestMemoryRuntimeWithoutURLRegistersBothServices(t *testing.T) {
 	t.Parallel()
 
-	h, err := host.New(t.Context(), host.Config{Memory: true})
+	r, err := service.NewRuntime(t.Context(), service.RuntimeConfig{Memory: true})
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, h.Close()) })
-	require.NotNil(t, h.Store())
-	require.NotNil(t, h.Notifiers())
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	require.NotNil(t, r.Store())
+	require.NotNil(t, r.Notifiers())
 
 	server := grpc.NewServer()
-	h.Register(server)
+	r.Register(server)
 	services := server.GetServiceInfo()
 	assert.Contains(t, services, storeService)
 	assert.Contains(t, services, queryService)
@@ -47,14 +47,14 @@ func TestServeStartsAndStopsWithContext(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	h, err := host.New(ctx, host.Config{Memory: true})
+	r, err := service.NewRuntime(ctx, service.RuntimeConfig{Memory: true})
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, h.Close()) })
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	served := make(chan error, 1)
-	go func() { served <- h.Serve(listener) }()
+	go func() { served <- r.Serve(listener) }()
 
 	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
@@ -73,6 +73,6 @@ func TestServeStartsAndStopsWithContext(t *testing.T) {
 	case err := <-served:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("host did not stop after context cancellation")
+		t.Fatal("runtime did not stop after context cancellation")
 	}
 }

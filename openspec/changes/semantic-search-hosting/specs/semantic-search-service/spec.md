@@ -150,7 +150,7 @@ The store SHALL key embeddings by `(index scope, encoding name, logical dimensio
 - **THEN** the service returns a clear validation error
 
 ### Requirement: Co-hosted semantic search requires explicit activation
-The pgcqrs service MAY co-host only when `semantic-search.enabled` and `semantic-search.url` are set; by default it SHALL NOT register. Co-hosting SHALL register store/query gRPC handlers in-process, not via a localhost self-dial, and SHALL NOT require an upstream PGCQRS URL. Env overrides are `PGCQRS_SEMANTIC_SEARCH_ENABLED` and `PGCQRS_SEMANTIC_SEARCH_STORE_URL`. In-memory host/runtime backends need no store URL; co-hosting still requires activation and a store URL.
+The pgcqrs service MAY co-host only when `semantic-search.enabled` and `semantic-search.url` are set; by default it SHALL NOT register. Co-hosting SHALL register store/query gRPC handlers in-process, not via a localhost self-dial, and SHALL NOT require an upstream PGCQRS URL. Env overrides are `PGCQRS_SEMANTIC_SEARCH_ENABLED` and `PGCQRS_SEMANTIC_SEARCH_STORE_URL`. In-memory service runtime backends need no store URL; co-hosting still requires activation and a store URL.
 
 #### Scenario: Default pgcqrs service does not expose semantic-search
 - **WHEN** the pgcqrs service starts without `semantic-search.enabled` set to true
@@ -169,8 +169,8 @@ The pgcqrs service MAY co-host only when `semantic-search.enabled` and `semantic
 - **WHEN** semantic-search is co-hosted in the pgcqrs service
 - **THEN** its service configuration requires no pgcqrs URL and it does not dial its own listener
 
-#### Scenario: In-memory host/runtime requires no store URL
-- **WHEN** the host/runtime package uses an in-memory semantic-search backend for tests or simple use
+#### Scenario: In-memory service runtime requires no store URL
+- **WHEN** the service runtime uses an in-memory semantic-search backend for tests or simple use
 - **THEN** no `semantic-search.url` is required and no co-host registration is implied
 
 ### Requirement: Standalone semantic search requires only store configuration

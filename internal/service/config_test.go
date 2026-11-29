@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -62,23 +61,30 @@ func TestSemanticSearchConfigEnvOverridesJSON(t *testing.T) {
 	assert.True(t, cfg.SemanticSearch.Activated())
 }
 
+func TestSemanticSearchRuntimeDSN(t *testing.T) {
+	t.Parallel()
+
+	cfg := SemanticSearchConfig{URL: "pgcqrs:secret@127.0.0.1:5432/pgcqrs_vector?sslmode=disable"}
+	assert.Equal(t, "postgres://pgcqrs:secret@127.0.0.1:5432/pgcqrs_vector?sslmode=disable", cfg.runtimeDSN())
+}
+
 func TestGRPCPortRegistersSemanticSearchOnlyWhenActivated(t *testing.T) {
 	t.Parallel()
 
-	inactive := &grpcPort{}
+	inactive, err := newGRPCPort(t.Context(), &Config{}, &service{}, nil)
+	require.NoError(t, err)
 	inactiveServer := grpc.NewServer()
-	require.NoError(t, inactive.registerSemanticSearch(t.Context(), inactiveServer))
+	inactive.registerSemanticSearch(inactiveServer)
 	assert.Empty(t, inactiveServer.GetServiceInfo())
 	assert.Nil(t, inactive.semanticRuntime)
 
-	active := &grpcPort{semanticConfig: SemanticSearchConfig{
+	active, err := newGRPCPort(t.Context(), &Config{SemanticSearch: SemanticSearchConfig{
 		Enabled: true,
 		URL:     "pgcqrs:pgcqrs-password@127.0.0.1:5432/pgcqrs_vector?sslmode=disable",
-	}}
+	}}, &service{}, nil)
+	require.NoError(t, err)
 	activeServer := grpc.NewServer()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	require.NoError(t, active.registerSemanticSearch(ctx, activeServer))
+	active.registerSemanticSearch(activeServer)
 	require.NotNil(t, active.semanticRuntime)
 	t.Cleanup(func() { require.NoError(t, active.semanticRuntime.Close()) })
 

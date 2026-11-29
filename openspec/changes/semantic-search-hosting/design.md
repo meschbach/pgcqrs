@@ -129,7 +129,8 @@ The service runtime SHALL live in `pkg/indexer/semanticsearch/service` as `runti
 stuttered and produced vague constructor/config call sites, while `host` is also the word used for
 applications deploying semantic search. The service package already owns the handlers and notifier
 registry, so co-locating the runtime keeps both deployment topologies on one contract without a
-dedicated import alias.
+dedicated import alias. For co-hosting, the gRPC port resolves activation at construction and retains
+only the resulting runtime; it does not keep the semantic-search DSN after wiring the handlers.
 
 ### Decision: Co-hosted service uses in-process gRPC handlers
 Co-hosted semantic search SHALL NOT dial the pgcqrs listener over localhost. It SHALL register `SemanticSearchStore` and `SemanticSearchQuery` handlers in-process with the pgcqrs gRPC server. Worker clients still use the pgcqrs transport for pump/lock operations; the co-hosted service itself has no PGCQRS upstream connection. Rationale: one protocol implementation, no self-dial, no startup-ordering or TLS detour for the service.

@@ -292,8 +292,30 @@ type grpcPort struct {
 	bus             *bus
 	consumerStore   *storage2.ConsumerStore
 	pool            *pgxpool.Pool
-	semanticConfig  SemanticSearchConfig
 	semanticRuntime *semanticsearchservice.Runtime
+}
+
+func newGRPCPort(ctx context.Context, cfg *Config, s *service, pool *pgxpool.Pool) (*grpcPort, error) {
+	port := &grpcPort{
+		config:        cfg.GRPCListener,
+		oldCore:       s.storage,
+		core:          s.repository,
+		bus:           s.bus,
+		consumerStore: s.consumerStore,
+		pool:          pool,
+	}
+	if !cfg.SemanticSearch.Activated() {
+		return port, nil
+	}
+
+	searchRuntime, err := semanticsearchservice.NewRuntime(ctx, semanticsearchservice.RuntimeConfig{
+		StoreURL: cfg.SemanticSearch.runtimeDSN(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	port.semanticRuntime = searchRuntime
+	return port, nil
 }
 
 func (g *grpcPort) Serve(ctx context.Context) (problem error) {
@@ -334,9 +356,7 @@ func (g *grpcPort) Serve(ctx context.Context) (problem error) {
 		core: g.core,
 	})
 
-	if err := g.registerSemanticSearch(ctx, service); err != nil {
-		return err
-	}
+	g.registerSemanticSearch(service)
 
 	// Register ViewProjection services
 	if g.pool != nil {
@@ -354,19 +374,11 @@ func (g *grpcPort) Serve(ctx context.Context) (problem error) {
 	return g.runService(ctx, service, tcpListener)
 }
 
-func (g *grpcPort) registerSemanticSearch(ctx context.Context, server *grpc.Server) error {
-	if !g.semanticConfig.Activated() {
-		return nil
+func (g *grpcPort) registerSemanticSearch(server *grpc.Server) {
+	if g.semanticRuntime == nil {
+		return
 	}
-	searchRuntime, err := semanticsearchservice.NewRuntime(ctx, semanticsearchservice.RuntimeConfig{
-		StoreURL: "postgres://" + g.semanticConfig.URL,
-	})
-	if err != nil {
-		return err
-	}
-	g.semanticRuntime = searchRuntime
-	searchRuntime.Register(server)
-	return nil
+	g.semanticRuntime.Register(server)
 }
 
 func (g *grpcPort) buildServerOptions() ([]grpc.ServerOption, error) {

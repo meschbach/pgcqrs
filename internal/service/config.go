@@ -44,6 +44,10 @@ func (c *SemanticSearchConfig) Activated() bool {
 	return c.Enabled && c.URL != ""
 }
 
+func (c SemanticSearchConfig) runtimeDSN() string {
+	return "postgres://" + c.URL
+}
+
 // LoadDefaults populates the configuration with default values.
 func (c *Config) LoadDefaults() {
 	c.Telemetry = observability.DefaultConfig("pgcqrs")

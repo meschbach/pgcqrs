@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/meschbach/pgcqrs/pkg/indexer"
-	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/meschbach/pgcqrs/pkg/v1/query2"
 	"go.opentelemetry.io/otel/trace"
@@ -36,7 +35,7 @@ type pumpHandle interface {
 
 type workerClient struct {
 	index   Index
-	applyFn func(context.Context, int64, applyOutcome) error
+	backend backend
 	handler EventHandler
 	pump    pumpHandle
 	cancel  context.CancelFunc
@@ -63,10 +62,6 @@ func WithWorker(ctx context.Context, sys *v1.System, index Index, opts ...Worker
 	if err != nil {
 		return nil, err
 	}
-	applyFn, err := buildApply(backend, index)
-	if err != nil {
-		return nil, err
-	}
 	factory, err := buildPumpFactory(sys.Transport, cfg.holder, ConsumerNameParts(index), cfg.ttl)
 	if err != nil {
 		return nil, err
@@ -78,7 +73,7 @@ func WithWorker(ctx context.Context, sys *v1.System, index Index, opts ...Worker
 
 	client := &workerClient{
 		index:   index,
-		applyFn: applyFn,
+		backend: backend,
 		handler: cfg.handler,
 		errChan: make(chan error, 1),
 	}
@@ -111,77 +106,6 @@ func (w *workerIndexer) Query() *query2.Query {
 		query.OnKind(kind).Each(w.handle)
 	}
 	return query
-}
-
-func buildApply(backend resolvedBackend, index Index) (func(context.Context, int64, applyOutcome) error, error) {
-	switch backend.kind {
-	case backendGRPC:
-		store := semanticsearchpb.NewSemanticSearchStoreClient(backend.conn)
-		return func(ctx context.Context, eventID int64, outcome applyOutcome) error {
-			request, err := applyRequest(index, eventID, outcome)
-			if err != nil {
-				return err
-			}
-			_, err = store.ApplyMutations(ctx, request)
-			return err
-		}, nil
-	case backendMemory:
-		return func(ctx context.Context, eventID int64, outcome applyOutcome) error {
-			mutations := outcome.mutations
-			if outcome.skip || mutations == nil {
-				mutations = &Mutations{}
-			}
-			return backend.store.Apply(ctx, index, eventID, mutations)
-		}, nil
-	default:
-		return nil, fmt.Errorf("unknown semantic-search backend %d", int(backend.kind))
-	}
-}
-
-func applyRequest(index Index, eventID int64, outcome applyOutcome) (*semanticsearchpb.ApplyMutationsRequest, error) {
-	request := &semanticsearchpb.ApplyMutationsRequest{Scope: wireScope(index), EventId: eventID}
-	if outcome.skip {
-		request.Outcome = &semanticsearchpb.ApplyMutationsRequest_Skip{Skip: &semanticsearchpb.Skip{Reason: outcome.reason}}
-		return request, nil
-	}
-	mutations, err := wireMutations(outcome.mutations)
-	if err != nil {
-		return nil, err
-	}
-	request.Outcome = &semanticsearchpb.ApplyMutationsRequest_Mutations{Mutations: mutations}
-	return request, nil
-}
-
-func wireMutations(mutations *Mutations) (*semanticsearchpb.EmbeddingMutations, error) {
-	out := &semanticsearchpb.EmbeddingMutations{}
-	if mutations == nil {
-		return out, nil
-	}
-	for _, upsert := range mutations.Upserts {
-		encoding, err := wireEncoding(upsert.Encoding)
-		if err != nil {
-			return nil, err
-		}
-		metadata, err := marshalObject(upsert.Metadata, "metadata_json")
-		if err != nil {
-			return nil, err
-		}
-		out.Upserts = append(out.Upserts, &semanticsearchpb.Upsert{
-			Key:          upsert.Key,
-			Encoding:     encoding,
-			Vector:       upsert.Vector,
-			Text:         upsert.Text,
-			MetadataJson: metadata,
-		})
-	}
-	for _, deletion := range mutations.Deletes {
-		encoding, err := wireEncoding(deletion.Encoding)
-		if err != nil {
-			return nil, err
-		}
-		out.Deletes = append(out.Deletes, &semanticsearchpb.Delete{Key: deletion.Key, Encoding: encoding})
-	}
-	return out, nil
 }
 
 func isEmpty(mutations *Mutations) bool {
@@ -253,7 +177,7 @@ func (c *workerClient) apply(ctx context.Context, eventID int64, outcome applyOu
 		recordClientOperation(ctx, "apply", c.index, nil, err)
 		span.End()
 	}()
-	err = c.applyFn(ctx, eventID, outcome)
+	err = c.backend.Apply(ctx, c.index, eventID, outcome)
 	if err != nil {
 		err = translateError(ctx, err, c.index, Encoding{})
 	}

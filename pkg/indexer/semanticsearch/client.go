@@ -10,8 +10,6 @@ import (
 
 	"github.com/meschbach/pgcqrs/pkg/indexer"
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
-	v1 "github.com/meschbach/pgcqrs/pkg/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -67,39 +65,6 @@ type QueryClient interface {
 	Search(ctx context.Context, encoding Encoding, query []float32, opts ...SearchOption) (*SearchResults, error)
 	Version(ctx context.Context) (int64, error)
 	Close() error
-}
-
-type backendKind int
-
-const (
-	backendGRPC backendKind = iota
-	backendMemory
-)
-
-type resolvedBackend struct {
-	kind  backendKind
-	conn  *grpc.ClientConn
-	store Store
-}
-
-func resolveBackend(sys *v1.System, store Store) (resolvedBackend, error) {
-	if sys == nil || sys.Transport == nil {
-		return resolvedBackend{}, errors.New("semantic search requires a pgcqrs system transport")
-	}
-	if store != nil {
-		return resolvedBackend{kind: backendMemory, store: store}, nil
-	}
-	subsystem, err := sys.SemanticSearch()
-	if err != nil {
-		return resolvedBackend{}, err
-	}
-	if conn := subsystem.GRPCConn(); conn != nil {
-		return resolvedBackend{kind: backendGRPC, conn: conn}, nil
-	}
-	if subsystem.Store() != nil {
-		return resolvedBackend{kind: backendMemory, store: subsystem.Store()}, nil
-	}
-	return resolvedBackend{}, errors.New("system exposes no semantic-search backend (grpc or memory)")
 }
 
 func wireScope(index Index) *semanticsearchpb.IndexScope {

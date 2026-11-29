@@ -33,6 +33,16 @@ details.
   store and query RPCs, including `ApplyMutations`. There are no per-client credentials, per-method
   authorization, or split listeners. Authentication and authorization are a cross-cutting follow-up.
 
+### Client backend seam
+
+`semanticsearch.WithWorker` and `semanticsearch.WithQuery` resolve one internal backend at client
+construction. The gRPC backend owns request/response shaping, gRPC status translation, and wire-level
+wait fields; the `v1.System` semantic-search subsystem owns the connection. The memory backend calls
+the shared in-process `Store`, implements version waits in the framework because there is no service
+notifier, and never owns that store. Both clients own validation, spans/metrics, and lifecycle, and
+the seam is intentionally not public API. These are implementation notes, not operator choices:
+topology is still selected by the URLs and config described below.
+
 ## URL table
 
 Keep these three names distinct; none is an alias for another.

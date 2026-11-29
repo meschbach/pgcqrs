@@ -56,7 +56,7 @@ func TestWithQueryWithoutFeatureUsesOverride(t *testing.T) {
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
-	require.Equal(t, backendGRPC, query.backend)
+	require.IsType(t, &grpcBackend{}, query.backend)
 	require.NoError(t, client.Close())
 }
 
@@ -73,7 +73,7 @@ func TestWithQueryDefaultGRPCIsNotOwned(t *testing.T) {
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
-	require.Equal(t, backendGRPC, query.backend)
+	require.IsType(t, &grpcBackend{}, query.backend)
 	require.NoError(t, client.Close())
 }
 
@@ -88,7 +88,7 @@ func TestWithQueryMemoryAutoConfiguresStore(t *testing.T) {
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
-	require.Equal(t, backendMemory, query.backend)
+	require.IsType(t, &memoryBackend{}, query.backend)
 	require.NoError(t, client.Close())
 }
 
@@ -127,7 +127,7 @@ func TestWithQueryExplicitMemoryIgnoresMissingTransportFeature(t *testing.T) {
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)
-	assert.Equal(t, backendMemory, query.backend)
+	assert.IsType(t, &memoryBackend{}, query.backend)
 	require.NoError(t, client.Close())
 }
 

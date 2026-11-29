@@ -263,7 +263,7 @@ func TestWithQueryMemoryWaitsForFirstWrite(t *testing.T) {
 
 func TestWithQuerySearchValidation(t *testing.T) {
 	t.Parallel()
-	client := &queryClient{index: testIndex("validation"), backend: backendMemory, store: NewMemoryStore()}
+	client := &queryClient{index: testIndex("validation"), backend: &memoryBackend{store: NewMemoryStore()}}
 	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
 
 	var validation *ValidationError

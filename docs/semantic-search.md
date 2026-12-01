@@ -39,10 +39,15 @@ details. For application code, start with `pkg/indexer/semanticsearch/doc.go` an
 `semanticsearch.WithWorker` and `semanticsearch.WithQuery` resolve one internal backend at client
 construction. The gRPC backend owns request/response shaping, gRPC status translation, and wire-level
 wait fields; the `v1.System` semantic-search subsystem owns the connection. The memory backend calls
-the shared in-process `Store`, implements version waits in the framework because there is no service
+the shared in-process vector store, implements version waits in the framework because there is no service
 notifier, and never owns that store. Both clients own validation, spans/metrics, and lifecycle, and
 the seam is intentionally not public API. These are implementation notes, not operator choices:
 topology is still selected by the URLs and config described below.
+
+Storage/domain types live in `pkg/indexer/semanticsearch/vector`; PostgreSQL storage lives in
+`pkg/indexer/semanticsearch/vectorpg`. Migrations stay in `pkg/indexer/semanticsearch/migrations` and
+are applied only by `./migrator vector`. Consumer-owned narrow interfaces sit at `v1`, semantic-search
+clients, and service handlers so concrete stores do not define the interfaces they satisfy.
 
 ## URL table
 

@@ -1,6 +1,9 @@
-package model
+package vector
 
 import "fmt"
+
+// errors.go defines typed vector-store errors. It does not decide validation policy or store
+// behavior.
 
 // IndexNotFoundError indicates that no event has ever been applied to the
 // index, so it has no stored position or encoding scopes.

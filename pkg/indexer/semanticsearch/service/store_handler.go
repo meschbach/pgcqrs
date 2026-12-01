@@ -6,31 +6,46 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	semanticsearchgrpc "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// StoreHandler implements SemanticSearchStore.ApplyMutations over a
-// semanticsearch.Store. The pump owns the consumer lock and event ordering;
-// this handler only commits mutations and their position atomically.
+// store_handler.go does the SemanticSearchStore RPC surface and wire-to-vector conversion. Consumer
+// locking, event ordering, and event-ID deduplication belong to the pump and store, not here.
+
+// Store is the storage contract required by the gRPC store handler.
+type Store interface {
+	// Apply atomically commits one event's mutations and position. Nil or empty mutations still
+	// advance position.
+	Apply(ctx context.Context, index vector.Index, eventID int64, mutations *vector.Mutations) error
+	// Position reports the last committed event ID, or vector.IndexNotFoundError for an unwritten
+	// index.
+	Position(ctx context.Context, index vector.Index) (int64, error)
+}
+
+// StoreHandler implements SemanticSearchStore.ApplyMutations over a Store. It delegates atomic
+// mutation and position commits to Store.Apply, then reports the resulting position. The pump owns
+// the consumer lock and event ordering.
 type StoreHandler struct {
-	store     semanticsearch.Store
+	store     Store
 	notifiers *NotifierRegistry
 
 	semanticsearchgrpc.UnimplementedSemanticSearchStoreServer
 }
 
-// NewStoreHandler creates a store handler over store. An optional registry
-// shares version notifications with a query handler; without one both handlers
-// use the process-wide default registry.
-func NewStoreHandler(store semanticsearch.Store, registries ...*NotifierRegistry) *StoreHandler {
+// NewStoreHandler creates a store handler over store. Omit the registry to use the process-wide
+// default, or pass the same registry to both handlers so version waits observe local applies.
+func NewStoreHandler(store Store, registries ...*NotifierRegistry) *StoreHandler {
 	return &StoreHandler{store: store, notifiers: selectedRegistry(registries)}
 }
 
-// ApplyMutations commits one event's mutations and position, then notifies
-// version waiters. Replays are applied without an event-ID dedup guard.
-func (h *StoreHandler) ApplyMutations(ctx context.Context, req *semanticsearchgrpc.ApplyMutationsRequest) (*semanticsearchgrpc.ApplyMutationsResponse, error) {
+// ApplyMutations commits one event's mutations and position, notifies version waiters, and returns
+// the resulting position. Replays are applied without an event-ID dedup guard.
+func (h *StoreHandler) ApplyMutations(
+	ctx context.Context,
+	req *semanticsearchgrpc.ApplyMutationsRequest,
+) (*semanticsearchgrpc.ApplyMutationsResponse, error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.store.apply_mutations")
 	defer span.End()
 
@@ -67,19 +82,21 @@ func (h *StoreHandler) ApplyMutations(ctx context.Context, req *semanticsearchgr
 	return &semanticsearchgrpc.ApplyMutationsResponse{LastIndexedEventId: position}, nil
 }
 
-func mutationsFromRequest(req *semanticsearchgrpc.ApplyMutationsRequest) (mutations *semanticsearch.Mutations, kind string, err error) {
+func mutationsFromRequest(
+	req *semanticsearchgrpc.ApplyMutationsRequest,
+) (mutations *vector.Mutations, kind string, err error) {
 	switch outcome := req.GetOutcome().(type) {
 	case *semanticsearchgrpc.ApplyMutationsRequest_Mutations:
 		mutations, err = convertMutations(outcome.Mutations)
 		return mutations, "mutations", err
 	case *semanticsearchgrpc.ApplyMutationsRequest_Skip:
-		return &semanticsearch.Mutations{}, "skip", nil
+		return &vector.Mutations{}, "skip", nil
 	default:
 		return nil, "invalid", validationFailure("apply requires a mutations or skip outcome")
 	}
 }
 
-func convertMutations(req *semanticsearchgrpc.EmbeddingMutations) (*semanticsearch.Mutations, error) {
+func convertMutations(req *semanticsearchgrpc.EmbeddingMutations) (*vector.Mutations, error) {
 	if req == nil {
 		return nil, validationFailure("mutations payload is required")
 	}
@@ -91,11 +108,11 @@ func convertMutations(req *semanticsearchgrpc.EmbeddingMutations) (*semanticsear
 	if err != nil {
 		return nil, err
 	}
-	return &semanticsearch.Mutations{Upserts: upserts, Deletes: deletes}, nil
+	return &vector.Mutations{Upserts: upserts, Deletes: deletes}, nil
 }
 
-func convertUpserts(req []*semanticsearchgrpc.Upsert) ([]semanticsearch.Upsert, error) {
-	out := make([]semanticsearch.Upsert, 0, len(req))
+func convertUpserts(req []*semanticsearchgrpc.Upsert) ([]vector.Upsert, error) {
+	out := make([]vector.Upsert, 0, len(req))
 	for i, upsert := range req {
 		if upsert.GetKey() == "" {
 			return nil, validationFailure("upsert %d requires a key", i)
@@ -108,7 +125,7 @@ func convertUpserts(req []*semanticsearchgrpc.Upsert) ([]semanticsearch.Upsert, 
 		if err != nil {
 			return nil, fmt.Errorf("upsert %d: %w", i, err)
 		}
-		out = append(out, semanticsearch.Upsert{
+		out = append(out, vector.Upsert{
 			Key:      upsert.GetKey(),
 			Encoding: encoding,
 			Vector:   upsert.GetVector(),
@@ -119,8 +136,8 @@ func convertUpserts(req []*semanticsearchgrpc.Upsert) ([]semanticsearch.Upsert, 
 	return out, nil
 }
 
-func convertDeletes(req []*semanticsearchgrpc.Delete) ([]semanticsearch.Delete, error) {
-	out := make([]semanticsearch.Delete, 0, len(req))
+func convertDeletes(req []*semanticsearchgrpc.Delete) ([]vector.Delete, error) {
+	out := make([]vector.Delete, 0, len(req))
 	for i, deletion := range req {
 		if deletion.GetKey() == "" {
 			return nil, validationFailure("delete %d requires a key", i)
@@ -129,38 +146,38 @@ func convertDeletes(req []*semanticsearchgrpc.Delete) ([]semanticsearch.Delete, 
 		if err != nil {
 			return nil, fmt.Errorf("delete %d: %w", i, err)
 		}
-		out = append(out, semanticsearch.Delete{Key: deletion.GetKey(), Encoding: encoding})
+		out = append(out, vector.Delete{Key: deletion.GetKey(), Encoding: encoding})
 	}
 	return out, nil
 }
 
-func indexFromScope(scope *semanticsearchgrpc.IndexScope) (semanticsearch.Index, error) {
+func indexFromScope(scope *semanticsearchgrpc.IndexScope) (vector.Index, error) {
 	if scope == nil {
-		return semanticsearch.Index{}, validationFailure("index scope is required")
+		return vector.Index{}, validationFailure("index scope is required")
 	}
 	if strings.TrimSpace(scope.GetDomain()) == "" {
-		return semanticsearch.Index{}, validationFailure("index scope requires a domain")
+		return vector.Index{}, validationFailure("index scope requires a domain")
 	}
 	if strings.TrimSpace(scope.GetStream()) == "" {
-		return semanticsearch.Index{}, validationFailure("index scope requires a stream")
+		return vector.Index{}, validationFailure("index scope requires a stream")
 	}
 	if strings.TrimSpace(scope.GetIndex()) == "" {
-		return semanticsearch.Index{}, validationFailure("index scope requires an index name")
+		return vector.Index{}, validationFailure("index scope requires an index name")
 	}
-	return semanticsearch.Index{Domain: scope.GetDomain(), Stream: scope.GetStream(), Name: scope.GetIndex()}, nil
+	return vector.Index{Domain: scope.GetDomain(), Stream: scope.GetStream(), Name: scope.GetIndex()}, nil
 }
 
-func encodingFromWire(encoding *semanticsearchgrpc.Encoding) (semanticsearch.Encoding, error) {
+func encodingFromWire(encoding *semanticsearchgrpc.Encoding) (vector.Encoding, error) {
 	if encoding == nil {
-		return semanticsearch.Encoding{}, validationFailure("encoding is required")
+		return vector.Encoding{}, validationFailure("encoding is required")
 	}
 	if strings.TrimSpace(encoding.GetEncoder()) == "" {
-		return semanticsearch.Encoding{}, validationFailure("encoding requires an encoder name")
+		return vector.Encoding{}, validationFailure("encoding requires an encoder name")
 	}
 	if encoding.GetDimension() == 0 {
-		return semanticsearch.Encoding{}, validationFailure("encoding dimension must be positive")
+		return vector.Encoding{}, validationFailure("encoding dimension must be positive")
 	}
-	return semanticsearch.Encoding{Encoder: encoding.GetEncoder(), Dimension: int(encoding.GetDimension())}, nil
+	return vector.Encoding{Encoder: encoding.GetEncoder(), Dimension: int(encoding.GetDimension())}, nil
 }
 
 func decodeJSONObject(raw []byte, field string) (map[string]any, error) {

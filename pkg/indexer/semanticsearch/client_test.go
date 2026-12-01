@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,21 +97,21 @@ func TestWithQueryMemoryClientsShareSystemStore(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sys.Close()) })
 	index := testIndex("memory-shared")
 
-	vector := make([]float32, 384)
-	vector[0] = 1
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 384}
+	vec := make([]float32, 384)
+	vec[0] = 1
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 384}
 
 	worker, err := WithWorker(t.Context(), sys, index, WithKinds("watched"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
-	require.NoError(t, worker.Apply(t.Context(), 1, &Mutations{
-		Upserts: []Upsert{{Key: "a", Encoding: encoding, Vector: vector}},
+	require.NoError(t, worker.Apply(t.Context(), 1, &vector.Mutations{
+		Upserts: []vector.Upsert{{Key: "a", Encoding: encoding, Vector: vec}},
 	}))
 
 	query, err := WithQuery(t.Context(), sys, index)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, query.Close()) })
-	results, err := query.Search(t.Context(), encoding, vector)
+	results, err := query.Search(t.Context(), encoding, vec)
 	require.NoError(t, err)
 	require.Len(t, results.Results, 1)
 }
@@ -119,7 +121,7 @@ func TestWithQueryExplicitMemoryIgnoresMissingTransportFeature(t *testing.T) {
 	lockClientConstruction(t)
 	sys := &v1.System{Transport: noFeatureTransport{}}
 
-	client, err := WithQuery(t.Context(), sys, testIndex("explicit-memory"), WithMemory(NewMemoryStore()))
+	client, err := WithQuery(t.Context(), sys, testIndex("explicit-memory"), WithMemory(vector.NewMemoryStore()))
 	require.NoError(t, err)
 	query, ok := client.(*queryClient)
 	require.True(t, ok)

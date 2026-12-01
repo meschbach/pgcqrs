@@ -1,8 +1,9 @@
-package semanticsearch
+package vectorpg
 
 import (
 	"testing"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,30 +34,30 @@ func TestBuildSearchQueryDefaults(t *testing.T) {
 	assert.NotContains(t, statement, ">= $3")
 	assert.Contains(t, statement, "LIMIT $3")
 	require.Len(t, args, 3)
-	assert.Equal(t, defaultTopK, args[2])
+	assert.Equal(t, vector.DefaultTopK, args[2])
 }
 
 func TestBuildSearchQueryRejectsInvalidPredicates(t *testing.T) {
 	t.Parallel()
 	_, _, err := buildSearchQuery("384", 1, "[1]", 0, map[string]any{"bad": make(chan int)}, 10)
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	require.ErrorAs(t, err, &validation)
 }
 
 func TestStagePostgresMutationsValidatesBeforeWrite(t *testing.T) {
 	t.Parallel()
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
-	staged, err := stagePostgresMutations(9, &Mutations{Upserts: []Upsert{
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
+	staged, err := stagePostgresMutations(9, &vector.Mutations{Upserts: []vector.Upsert{
 		{Key: "good", Encoding: encoding, Vector: []float32{1, 0, 0}},
 		{Key: "bad", Encoding: encoding, Vector: []float32{0, 0, 0}},
 	}})
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	require.ErrorAs(t, err, &validation)
 	assert.Empty(t, staged.upserts)
 
-	staged, err = stagePostgresMutations(9, &Mutations{
-		Upserts: []Upsert{{Key: "good", Encoding: encoding, Text: "good text", Vector: []float32{1, 0, 0}}},
-		Deletes: []Delete{{Key: "old", Encoding: encoding}},
+	staged, err = stagePostgresMutations(9, &vector.Mutations{
+		Upserts: []vector.Upsert{{Key: "good", Encoding: encoding, Text: "good text", Vector: []float32{1, 0, 0}}},
+		Deletes: []vector.Delete{{Key: "old", Encoding: encoding}},
 	})
 	require.NoError(t, err)
 	require.Len(t, staged.upserts, 1)

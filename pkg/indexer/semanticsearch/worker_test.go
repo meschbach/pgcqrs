@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	"github.com/meschbach/pgcqrs/pkg/indexer"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/stretchr/testify/assert"
@@ -23,13 +25,13 @@ type handledEvent struct {
 }
 
 type failingStore struct {
-	Store
+	VectorStore
 	mu       sync.Mutex
 	failNext int
 	calls    atomic.Int64
 }
 
-func (f *failingStore) Apply(ctx context.Context, index Index, eventID int64, mutations *Mutations) error {
+func (f *failingStore) Apply(ctx context.Context, index vector.Index, eventID int64, mutations *vector.Mutations) error {
 	f.mu.Lock()
 	shouldFail := f.failNext > 0
 	if shouldFail {
@@ -40,7 +42,7 @@ func (f *failingStore) Apply(ctx context.Context, index Index, eventID int64, mu
 	if shouldFail {
 		return &indexer.RecoverableError{Err: errors.New("store unavailable")}
 	}
-	return f.Store.Apply(ctx, index, eventID, mutations)
+	return f.VectorStore.Apply(ctx, index, eventID, mutations)
 }
 
 type grpcSemanticMemoryLockTransport struct {
@@ -68,13 +70,13 @@ func (g *grpcSemanticMemoryLockTransport) WaitForLock(
 	return waiter.WaitForLock(ctx, domain, stream, consumer, holder, ttl)
 }
 
-func awaitStorePosition(t *testing.T, store Store, index Index, target int64) {
+func awaitStorePosition(t *testing.T, store VectorStore, index vector.Index, target int64) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for {
 		position, err := store.Position(ctx, index)
-		var missing *IndexNotFoundError
+		var missing *vector.IndexNotFoundError
 		if err != nil && !errors.As(err, &missing) {
 			require.NoError(t, err)
 		}
@@ -114,9 +116,9 @@ func awaitWorkerState(t *testing.T, worker WorkerClient, target indexer.PumpStat
 	require.NoError(t, worker.WaitForState(ctx, target))
 }
 
-func workerUpserts(eventID int64) *Mutations {
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
-	return &Mutations{Upserts: []Upsert{{
+func workerUpserts(eventID int64) *vector.Mutations {
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
+	return &vector.Mutations{Upserts: []vector.Upsert{{
 		Key:      fmt.Sprintf("doc-%d", eventID),
 		Encoding: encoding,
 		Vector:   []float32{1, 0, 0},
@@ -144,11 +146,11 @@ func TestWithWorkerMemoryDeclaredKinds(t *testing.T) {
 	require.NoError(t, err)
 
 	handled := make(chan handledEvent, 8)
-	store := NewMemoryStore()
+	store := vector.NewMemoryStore()
 	worker, err := WithWorker(ctx, sys, index,
 		WithKinds("watched"),
 		WithMemory(store),
-		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*Mutations, error) {
+		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 			handled <- handledEvent{envelope: envelope, raw: append([]byte(nil), raw...)}
 			return workerUpserts(envelope.ID), nil
 		}))
@@ -166,7 +168,7 @@ func TestWithWorkerMemoryDeclaredKinds(t *testing.T) {
 	assert.Equal(t, last.ID, second.envelope.ID)
 	assert.JSONEq(t, `{"text":"second"}`, string(second.raw))
 
-	position, found, err := sys.Transport.GetPosition(ctx, index.Domain, index.Stream, ConsumerNameParts(index))
+	position, found, err := sys.Transport.GetPosition(ctx, index.Domain, index.Stream, vector.ConsumerNameParts(index))
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, last.ID, position)
@@ -181,8 +183,8 @@ func TestWithWorkerSkipAndNoHandler(t *testing.T) {
 	}{
 		{name: "no handler"},
 		{name: "empty mutations", options: []WorkerOption{
-			WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*Mutations, error) {
-				return &Mutations{}, nil
+			WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*vector.Mutations, error) {
+				return &vector.Mutations{}, nil
 			}),
 		}},
 	}
@@ -196,15 +198,15 @@ func TestWithWorkerSkipAndNoHandler(t *testing.T) {
 			submitted, err := stream.Submit(t.Context(), "watched", map[string]string{"text": "skip"})
 			require.NoError(t, err)
 
-			store := NewMemoryStore()
+			store := vector.NewMemoryStore()
 			options := append([]WorkerOption{WithKinds("watched"), WithMemory(store)}, tc.options...)
 			worker, err := WithWorker(t.Context(), sys, index, options...)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, worker.Close()) })
 			awaitStorePosition(t, store, index, submitted.ID)
 
-			_, err = store.Search(t.Context(), index, Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0}, 0, 0, nil)
-			var missing *EncodingNotFoundError
+			_, err = store.Search(t.Context(), index, vector.Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0}, 0, 0, nil)
+			var missing *vector.EncodingNotFoundError
 			require.ErrorAs(t, err, &missing)
 		})
 	}
@@ -222,13 +224,13 @@ func TestWithWorkerRecoverableStoreFailureRedelivers(t *testing.T) {
 	submitted, err := stream.Submit(ctx, "watched", map[string]string{"text": "replayable"})
 	require.NoError(t, err)
 
-	base := NewMemoryStore()
-	store := &failingStore{Store: base, failNext: 1}
+	base := vector.NewMemoryStore()
+	store := &failingStore{VectorStore: base, failNext: 1}
 	var handlerCalls atomic.Int64
 	worker, err := WithWorker(ctx, sys, index,
 		WithKinds("watched"),
 		WithMemory(store),
-		WithHandler(func(_ context.Context, envelope v1.Envelope, _ json.RawMessage) (*Mutations, error) {
+		WithHandler(func(_ context.Context, envelope v1.Envelope, _ json.RawMessage) (*vector.Mutations, error) {
 			handlerCalls.Add(1)
 			return workerUpserts(envelope.ID), nil
 		}))
@@ -238,7 +240,7 @@ func TestWithWorkerRecoverableStoreFailureRedelivers(t *testing.T) {
 	awaitCounter(t, &handlerCalls, 2)
 	awaitStorePosition(t, store, index, submitted.ID)
 	assert.Equal(t, int64(2), store.calls.Load())
-	results, err := store.Search(ctx, index, Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0}, 0, 0, nil)
+	results, err := store.Search(ctx, index, vector.Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0}, 0, 0, nil)
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	assert.Equal(t, submitted.ID, results[0].EventID)
@@ -253,14 +255,14 @@ func TestWithWorkerStandbyContendsAndHolderIsLabelOnly(t *testing.T) {
 	index := testIndex("worker-standby")
 	stream, err := sys.Stream(ctx, index.Domain, index.Stream)
 	require.NoError(t, err)
-	store := NewMemoryStore()
+	store := vector.NewMemoryStore()
 
 	activeEvents := make(chan handledEvent, 4)
 	active, err := WithWorker(ctx, sys, index,
 		WithKinds("watched"),
 		WithMemory(store),
 		WithHolder("active-holder"),
-		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*Mutations, error) {
+		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 			activeEvents <- handledEvent{envelope: envelope, raw: append([]byte(nil), raw...)}
 			return workerUpserts(envelope.ID), nil
 		}))
@@ -268,7 +270,7 @@ func TestWithWorkerStandbyContendsAndHolderIsLabelOnly(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, active.Close()) })
 	awaitWorkerState(t, active, indexer.PumpStateWatching)
 
-	lock, found, err := sys.Transport.GetLock(ctx, index.Domain, index.Stream, ConsumerNameParts(index))
+	lock, found, err := sys.Transport.GetLock(ctx, index.Domain, index.Stream, vector.ConsumerNameParts(index))
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, "active-holder", lock.Holder)
@@ -287,7 +289,7 @@ func TestWithWorkerStandbyContendsAndHolderIsLabelOnly(t *testing.T) {
 		WithKinds("watched"),
 		WithMemory(store),
 		WithHolder("standby-holder"),
-		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*Mutations, error) {
+		WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 			standbyEvents <- handledEvent{envelope: envelope, raw: append([]byte(nil), raw...)}
 			return workerUpserts(envelope.ID), nil
 		}))
@@ -322,8 +324,8 @@ func TestWithWorkerTerminalErrorAndCancellation(t *testing.T) {
 
 	failed, err := WithWorker(ctx, sys, testIndex("worker-failure"),
 		WithKinds("watched"),
-		WithMemory(NewMemoryStore()),
-		WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*Mutations, error) {
+		WithMemory(vector.NewMemoryStore()),
+		WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*vector.Mutations, error) {
 			return nil, errors.New("projection failed")
 		}))
 	require.NoError(t, err)
@@ -340,8 +342,8 @@ func TestWithWorkerTerminalErrorAndCancellation(t *testing.T) {
 	clean := testIndex("worker-cancel")
 	worker, err := WithWorker(ctx, sys, clean,
 		WithKinds("watched"),
-		WithMemory(NewMemoryStore()),
-		WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*Mutations, error) {
+		WithMemory(vector.NewMemoryStore()),
+		WithHandler(func(context.Context, v1.Envelope, json.RawMessage) (*vector.Mutations, error) {
 			return nil, nil
 		}))
 	require.NoError(t, err)
@@ -374,14 +376,14 @@ func TestWithWorkerGRPCApplyOneToMany(t *testing.T) {
 
 	worker, err := WithWorker(ctx, sys, index,
 		WithKinds("watched"),
-		WithHandler(func(_ context.Context, _ v1.Envelope, _ json.RawMessage) (*Mutations, error) {
-			encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
-			return &Mutations{
-				Upserts: []Upsert{
+		WithHandler(func(_ context.Context, _ v1.Envelope, _ json.RawMessage) (*vector.Mutations, error) {
+			encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
+			return &vector.Mutations{
+				Upserts: []vector.Upsert{
 					{Key: "primary", Encoding: encoding, Vector: []float32{1, 0, 0}, Text: "primary", Metadata: map[string]any{"tenant": "acme"}},
 					{Key: "secondary", Encoding: encoding, Vector: []float32{0, 1, 0}, Text: "secondary"},
 				},
-				Deletes: []Delete{{Key: "removed", Encoding: encoding}},
+				Deletes: []vector.Delete{{Key: "removed", Encoding: encoding}},
 			}, nil
 		}))
 	require.NoError(t, err)
@@ -411,16 +413,16 @@ func TestWithWorkerGRPCApplyOneToMany(t *testing.T) {
 func TestApplyRequestShaping(t *testing.T) {
 	t.Parallel()
 	index := testIndex("request-shaping")
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
 
 	skip, err := applyRequest(index, 4, applyOutcome{skip: true, reason: "no text"})
 	require.NoError(t, err)
 	assert.Equal(t, "no text", skip.GetSkip().GetReason())
 	assert.Nil(t, skip.GetMutations())
 
-	request, err := applyRequest(index, 5, applyOutcome{mutations: &Mutations{
-		Upserts: []Upsert{{Key: "doc", Encoding: encoding, Vector: []float32{1, 0, 0}, Metadata: map[string]any{"tenant": "acme"}}},
-		Deletes: []Delete{{Key: "old", Encoding: encoding}},
+	request, err := applyRequest(index, 5, applyOutcome{mutations: &vector.Mutations{
+		Upserts: []vector.Upsert{{Key: "doc", Encoding: encoding, Vector: []float32{1, 0, 0}, Metadata: map[string]any{"tenant": "acme"}}},
+		Deletes: []vector.Delete{{Key: "old", Encoding: encoding}},
 	}})
 	require.NoError(t, err)
 	mutations := request.GetMutations()
@@ -430,10 +432,10 @@ func TestApplyRequestShaping(t *testing.T) {
 	assert.Equal(t, int64(5), request.GetEventId())
 	assert.JSONEq(t, `{"tenant":"acme"}`, string(mutations.GetUpserts()[0].GetMetadataJson()))
 
-	_, err = applyRequest(index, 6, applyOutcome{mutations: &Mutations{
-		Upserts: []Upsert{{Key: "bad", Encoding: Encoding{Encoder: "fnv1a"}, Vector: []float32{1, 0, 0}}},
+	_, err = applyRequest(index, 6, applyOutcome{mutations: &vector.Mutations{
+		Upserts: []vector.Upsert{{Key: "bad", Encoding: vector.Encoding{Encoder: "fnv1a"}, Vector: []float32{1, 0, 0}}},
 	}})
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	require.ErrorAs(t, err, &validation)
 }
 
@@ -441,18 +443,18 @@ func TestApplyOutcomeRejectsSkipWithMutations(t *testing.T) {
 	t.Parallel()
 	index := testIndex("skip-conflict")
 	outcome := applyOutcome{
-		mutations: &Mutations{Upserts: []Upsert{{Key: "unexpected"}}},
+		mutations: &vector.Mutations{Upserts: []vector.Upsert{{Key: "unexpected"}}},
 		skip:      true,
 		reason:    "no text",
 	}
 
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	require.ErrorAs(t, outcome.validate(), &validation)
 
 	_, err := applyRequest(index, 1, outcome)
 	require.ErrorAs(t, err, &validation)
 
-	backend := &memoryBackend{store: NewMemoryStore()}
+	backend := &memoryBackend{store: vector.NewMemoryStore()}
 	err = backend.Apply(t.Context(), index, 2, outcome)
 	require.ErrorAs(t, err, &validation)
 }
@@ -465,15 +467,15 @@ func TestWithWorkerValidationAndHTTPOverride(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sys.Close()) })
 	index := testIndex("worker-validation")
 
-	_, err := WithWorker(ctx, sys, index, WithMemory(NewMemoryStore()))
-	var validation *ValidationError
+	_, err := WithWorker(ctx, sys, index, WithMemory(vector.NewMemoryStore()))
+	var validation *vector.ValidationError
 	require.ErrorAs(t, err, &validation)
 	worker, err := WithWorker(ctx, sys, index, WithKinds("watched"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 
 	noFeature := &v1.System{Transport: noFeatureTransport{}}
-	_, err = WithWorker(ctx, noFeature, index, WithKinds("watched"), WithMemory(NewMemoryStore()))
+	_, err = WithWorker(ctx, noFeature, index, WithKinds("watched"), WithMemory(vector.NewMemoryStore()))
 	require.ErrorContains(t, err, "consumer locks require memory or gRPC")
 }
 

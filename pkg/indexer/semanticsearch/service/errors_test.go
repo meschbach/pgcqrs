@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	semanticsearchgrpc "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -21,16 +21,16 @@ type errorStore struct {
 	searchCalls int
 }
 
-func (s *errorStore) Apply(context.Context, semanticsearch.Index, int64, *semanticsearch.Mutations) error {
+func (s *errorStore) Apply(context.Context, vector.Index, int64, *vector.Mutations) error {
 	return s.applyErr
 }
 
-func (s *errorStore) Search(context.Context, semanticsearch.Index, semanticsearch.Encoding, []float32, int, float32, map[string]any) ([]semanticsearch.SearchResult, error) {
+func (s *errorStore) Search(context.Context, vector.Index, vector.Encoding, []float32, int, float32, map[string]any) ([]vector.SearchResult, error) {
 	s.searchCalls++
 	return nil, s.searchErr
 }
 
-func (s *errorStore) Position(context.Context, semanticsearch.Index) (int64, error) {
+func (s *errorStore) Position(context.Context, vector.Index) (int64, error) {
 	return s.position, s.positionErr
 }
 
@@ -43,11 +43,11 @@ func TestErrorStatusMapsKnownErrors(t *testing.T) {
 		err  error
 		code codes.Code
 	}{
-		{name: "validation", err: &semanticsearch.ValidationError{Message: "bad vector"}, code: codes.InvalidArgument},
-		{name: "unsupported dimension", err: &semanticsearch.UnsupportedDimensionError{Dimension: 5000}, code: codes.InvalidArgument},
+		{name: "validation", err: &vector.ValidationError{Message: "bad vector"}, code: codes.InvalidArgument},
+		{name: "unsupported dimension", err: &vector.UnsupportedDimensionError{Dimension: 5000}, code: codes.InvalidArgument},
 		{name: "request validation", err: validationFailure("bad request"), code: codes.InvalidArgument},
-		{name: "missing index", err: &semanticsearch.IndexNotFoundError{Index: index}, code: codes.NotFound},
-		{name: "missing encoding", err: &semanticsearch.EncodingNotFoundError{Index: index, Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}}, code: codes.NotFound},
+		{name: "missing index", err: &vector.IndexNotFoundError{Index: index}, code: codes.NotFound},
+		{name: "missing encoding", err: &vector.EncodingNotFoundError{Index: index, Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}}, code: codes.NotFound},
 		{name: "unknown", err: errors.New("store offline"), code: codes.Internal},
 		{name: "canceled", err: context.Canceled, code: codes.Canceled},
 		{name: "deadline", err: context.DeadlineExceeded, code: codes.DeadlineExceeded},
@@ -67,7 +67,7 @@ func TestHandlersMapStoreErrors(t *testing.T) {
 
 	t.Run("apply validation", func(t *testing.T) {
 		t.Parallel()
-		store := &errorStore{applyErr: &semanticsearch.ValidationError{Message: "bad vector"}}
+		store := &errorStore{applyErr: &vector.ValidationError{Message: "bad vector"}}
 		handler := NewStoreHandler(store, NewNotifierRegistry())
 		_, err := handler.ApplyMutations(t.Context(), applyRequest(testIndex("apply-error"), 1, &semanticsearchgrpc.EmbeddingMutations{}, nil))
 		require.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
@@ -76,7 +76,7 @@ func TestHandlersMapStoreErrors(t *testing.T) {
 	t.Run("apply unknown encoding", func(t *testing.T) {
 		t.Parallel()
 		index := testIndex("apply-not-found")
-		store := &errorStore{applyErr: &semanticsearch.EncodingNotFoundError{Index: index, Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}}}
+		store := &errorStore{applyErr: &vector.EncodingNotFoundError{Index: index, Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}}}
 		handler := NewStoreHandler(store, NewNotifierRegistry())
 		_, err := handler.ApplyMutations(t.Context(), applyRequest(index, 1, &semanticsearchgrpc.EmbeddingMutations{}, nil))
 		require.Equal(t, codes.NotFound, grpcstatus.Code(err))
@@ -92,7 +92,7 @@ func TestHandlersMapStoreErrors(t *testing.T) {
 
 	t.Run("search validation", func(t *testing.T) {
 		t.Parallel()
-		store := &errorStore{searchErr: &semanticsearch.ValidationError{Message: "dimension mismatch"}, position: 3}
+		store := &errorStore{searchErr: &vector.ValidationError{Message: "dimension mismatch"}, position: 3}
 		handler := NewQueryHandler(store, NewNotifierRegistry())
 		_, err := handler.Search(t.Context(), &semanticsearchgrpc.SearchRequest{
 			Scope: testScope(testIndex("search-invalid")), Encoding: testEncoding(), QueryVector: []float32{1, 0},
@@ -103,7 +103,7 @@ func TestHandlersMapStoreErrors(t *testing.T) {
 	t.Run("search missing index", func(t *testing.T) {
 		t.Parallel()
 		index := testIndex("search-not-found")
-		store := &errorStore{searchErr: &semanticsearch.IndexNotFoundError{Index: index}, position: 3}
+		store := &errorStore{searchErr: &vector.IndexNotFoundError{Index: index}, position: 3}
 		handler := NewQueryHandler(store, NewNotifierRegistry())
 		_, err := handler.Search(t.Context(), &semanticsearchgrpc.SearchRequest{
 			Scope: testScope(index), Encoding: testEncoding(), QueryVector: []float32{1, 0},

@@ -7,11 +7,35 @@ import (
 	"net"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	semanticsearchgrpc "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vectorpg"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 )
+
+// runtime.go does store selection, handler registration, serving, and lifecycle. It does not run
+// schema migrations or connect to PGCQRS; those remain operator and host responsibilities.
+
+// RuntimeStore is the vector-store contract required by the service runtime.
+type RuntimeStore interface {
+	// Apply atomically commits one event's mutations and position. Nil or empty mutations still
+	// advance position.
+	Apply(ctx context.Context, index vector.Index, eventID int64, mutations *vector.Mutations) error
+	// Search returns current vectors in one encoding scope, ordered most-similar-first.
+	Search(
+		ctx context.Context,
+		index vector.Index,
+		encoding vector.Encoding,
+		query []float32,
+		topK int,
+		minScore float32,
+		predicates map[string]any,
+	) ([]vector.SearchResult, error)
+	// Position reports the last committed event ID, or vector.IndexNotFoundError for an unwritten
+	// index.
+	Position(ctx context.Context, index vector.Index) (int64, error)
+}
 
 // RuntimeConfig selects the store behind a semantic-search service runtime.
 type RuntimeConfig struct {
@@ -26,21 +50,20 @@ type RuntimeConfig struct {
 // store and query services.
 type Runtime struct {
 	ctx       context.Context
-	store     semanticsearch.Store
+	store     RuntimeStore
 	notifiers *NotifierRegistry
 	pool      *pgxpool.Pool
 }
 
-// NewRuntime creates a runtime. A memory runtime needs no URL; the PostgreSQL
-// runtime requires one and uses it only to build the runtime pool. No schema
-// migration or upstream PGCQRS connection happens here.
+// NewRuntime creates a runtime. A memory runtime needs no URL; the PostgreSQL runtime requires
+// StoreURL. It does not apply schema migrations or connect to PGCQRS.
 func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 	r := &Runtime{
 		ctx:       ctx,
 		notifiers: NewNotifierRegistry(),
 	}
 	if cfg.Memory {
-		r.store = semanticsearch.NewMemoryStore()
+		r.store = vector.NewMemoryStore()
 		return r, nil
 	}
 	if cfg.StoreURL == "" {
@@ -51,7 +74,7 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 		return nil, fmt.Errorf("create semantic-search store pool: %w", err)
 	}
 	r.pool = pool
-	r.store = semanticsearch.NewPostgresStore(pool)
+	r.store = vectorpg.NewPostgresStore(pool)
 	return r, nil
 }
 
@@ -63,7 +86,7 @@ func (r *Runtime) Register(server grpc.ServiceRegistrar) {
 }
 
 // Store returns the vector store backing the registered services.
-func (r *Runtime) Store() semanticsearch.Store {
+func (r *Runtime) Store() RuntimeStore {
 	return r.store
 }
 

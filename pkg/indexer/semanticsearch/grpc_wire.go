@@ -8,12 +8,17 @@ import (
 	"math"
 	"strings"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func wireScope(index Index) *semanticsearchpb.IndexScope {
+// grpc_wire.go does domain-to-wire conversion and status translation. It must not perform RPCs or
+// own connections; those call sites live in backend_grpc.go.
+
+func wireScope(index vector.Index) *semanticsearchpb.IndexScope {
 	return &semanticsearchpb.IndexScope{
 		Domain: index.Domain,
 		Stream: index.Stream,
@@ -21,18 +26,18 @@ func wireScope(index Index) *semanticsearchpb.IndexScope {
 	}
 }
 
-func wireEncoding(encoding Encoding) (*semanticsearchpb.Encoding, error) {
+func wireEncoding(encoding vector.Encoding) (*semanticsearchpb.Encoding, error) {
 	if encoding.Dimension <= 0 || encoding.Dimension > math.MaxUint32 {
-		return nil, &ValidationError{Message: fmt.Sprintf("invalid encoding dimension %d", encoding.Dimension)}
+		return nil, &vector.ValidationError{Message: fmt.Sprintf("invalid encoding dimension %d", encoding.Dimension)}
 	}
 	return &semanticsearchpb.Encoding{Encoder: encoding.Encoder, Dimension: uint32(encoding.Dimension)}, nil
 }
 
-func domainEncoding(encoding *semanticsearchpb.Encoding) Encoding {
+func domainEncoding(encoding *semanticsearchpb.Encoding) vector.Encoding {
 	if encoding == nil {
-		return Encoding{}
+		return vector.Encoding{}
 	}
-	return Encoding{Encoder: encoding.GetEncoder(), Dimension: int(encoding.GetDimension())}
+	return vector.Encoding{Encoder: encoding.GetEncoder(), Dimension: int(encoding.GetDimension())}
 }
 
 func marshalObject(value map[string]any, field string) ([]byte, error) {
@@ -41,7 +46,7 @@ func marshalObject(value map[string]any, field string) ([]byte, error) {
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
-		return nil, &ValidationError{Message: fmt.Sprintf("%s could not be encoded as JSON: %v", field, err)}
+		return nil, &vector.ValidationError{Message: fmt.Sprintf("%s could not be encoded as JSON: %v", field, err)}
 	}
 	return encoded, nil
 }
@@ -52,7 +57,7 @@ func unmarshalObject(raw []byte, field string) (map[string]any, error) {
 	}
 	var value map[string]any
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, &ValidationError{Message: fmt.Sprintf("%s is not a JSON object: %v", field, err)}
+		return nil, &vector.ValidationError{Message: fmt.Sprintf("%s is not a JSON object: %v", field, err)}
 	}
 	return value, nil
 }
@@ -72,7 +77,7 @@ func wireStatus(statusCode semanticsearchpb.SearchStatus) (Status, error) {
 
 // translateError maps transport errors onto context errors and domain error
 // types while keeping the remote message readable.
-func translateError(ctx context.Context, err error, index Index, encoding Encoding) error {
+func translateError(ctx context.Context, err error, index vector.Index, encoding vector.Encoding) error {
 	if err == nil {
 		return nil
 	}
@@ -86,7 +91,7 @@ func translateError(ctx context.Context, err error, index Index, encoding Encodi
 	return translateStatusError(st, index, encoding)
 }
 
-func translateStatusError(st *status.Status, index Index, encoding Encoding) error {
+func translateStatusError(st *status.Status, index vector.Index, encoding vector.Encoding) error {
 	if st.Code() == codes.OK {
 		return nil
 	}
@@ -106,19 +111,19 @@ func translateStatusError(st *status.Status, index Index, encoding Encoding) err
 	return fmt.Errorf("semantic search: %s", message)
 }
 
-func notFoundError(message string, index Index, encoding Encoding) error {
+func notFoundError(message string, index vector.Index, encoding vector.Encoding) error {
 	if strings.Contains(message, "encoding") && encoding.Dimension > 0 {
-		return &EncodingNotFoundError{Index: index, Encoding: encoding}
+		return &vector.EncodingNotFoundError{Index: index, Encoding: encoding}
 	}
 	if strings.Contains(message, "index not found") {
-		return &IndexNotFoundError{Index: index}
+		return &vector.IndexNotFoundError{Index: index}
 	}
 	return fmt.Errorf("semantic search: %s", message)
 }
 
-func invalidArgumentError(message string, encoding Encoding) error {
+func invalidArgumentError(message string, encoding vector.Encoding) error {
 	if strings.Contains(message, "unsupported") && encoding.Dimension > 0 {
-		return &UnsupportedDimensionError{Dimension: encoding.Dimension}
+		return &vector.UnsupportedDimensionError{Dimension: encoding.Dimension}
 	}
-	return &ValidationError{Message: message}
+	return &vector.ValidationError{Message: message}
 }

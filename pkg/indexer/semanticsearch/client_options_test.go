@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,9 +15,9 @@ import (
 
 func TestWorkerOptions(t *testing.T) {
 	t.Parallel()
-	store := NewMemoryStore()
+	store := vector.NewMemoryStore()
 	called := false
-	handler := func(_ context.Context, _ v1.Envelope, _ json.RawMessage) (*Mutations, error) {
+	handler := func(_ context.Context, _ v1.Envelope, _ json.RawMessage) (*vector.Mutations, error) {
 		called = true
 		return nil, nil
 	}
@@ -47,7 +49,7 @@ func TestWorkerOptions(t *testing.T) {
 
 func TestClientOptionsApplyToBothConfigs(t *testing.T) {
 	t.Parallel()
-	store := NewMemoryStore()
+	store := vector.NewMemoryStore()
 	clientOptions := []ClientOption{WithMemory(store), WithHolder("shared-holder")}
 	worker := workerConfig{}
 	query := queryConfig{}
@@ -88,7 +90,7 @@ func TestSearchOptions(t *testing.T) {
 	assert.True(t, config.hasUntil)
 	assert.Equal(t, 40*time.Millisecond, config.timeout)
 
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	require.ErrorAs(t, searchConfig{topK: -1}.validate(), &validation)
 	require.ErrorAs(t, searchConfig{timeout: -time.Second}.validate(), &validation)
 }

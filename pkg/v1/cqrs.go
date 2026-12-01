@@ -13,10 +13,11 @@ import (
 type System struct {
 	Transport Transport
 
-	semanticMu     sync.Mutex
-	semanticSearch SemanticSearchSubsystem
-	closeOnce      sync.Once
-	closeErr       error
+	semanticSearchOnce sync.Once
+	semanticSearch     SemanticSearchSubsystem
+	semanticSearchErr  error
+	closeOnce          sync.Once
+	closeErr           error
 }
 
 // MustStream ensures the given domain and stream exist and returns a Stream object. Panics on error.

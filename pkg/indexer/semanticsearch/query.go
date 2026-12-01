@@ -3,20 +3,25 @@ package semanticsearch
 import (
 	"context"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 )
 
-// QueryClient is the read side of one index: vector search plus version reads.
+// query.go does construct and implement the read-side query client. It must not own a connection or
+// perform storage work; those belong to the resolved backend.
+
+// queryClient is the read side of one index: vector search plus version reads.
 type queryClient struct {
-	index   Index
+	index   vector.Index
 	backend backend
 }
 
 // WithQuery creates a query client for one index. It uses the system's
 // semantic-search subsystem unless an explicit WithMemory backend is supplied.
 // No pgcqrs database credentials are required.
-func WithQuery(_ context.Context, sys *v1.System, index Index, opts ...QueryOption) (QueryClient, error) {
-	cfg := queryConfig{holder: ConsumerNameParts(index)}
+func WithQuery(_ context.Context, sys *v1.System, index vector.Index, opts ...QueryOption) (QueryClient, error) {
+	cfg := queryConfig{holder: vector.ConsumerNameParts(index)}
 	for _, opt := range opts {
 		if opt != nil {
 			opt.applyQuery(&cfg)
@@ -32,7 +37,12 @@ func WithQuery(_ context.Context, sys *v1.System, index Index, opts ...QueryOpti
 // Search issues a vector-only search with typed results and status. TopK,
 // MinScore, Predicates, After and UntilIndexed shape the request; an invalid
 // limit or wait budget is rejected before any RPC.
-func (c *queryClient) Search(ctx context.Context, encoding Encoding, query []float32, opts ...SearchOption) (results *SearchResults, err error) {
+func (c *queryClient) Search(
+	ctx context.Context,
+	encoding vector.Encoding,
+	query []float32,
+	opts ...SearchOption,
+) (results *SearchResults, err error) {
 	cfg := searchConfig{}
 	for _, opt := range opts {
 		if opt != nil {
@@ -65,6 +75,7 @@ func (c *queryClient) Version(ctx context.Context) (version int64, err error) {
 	return version, err
 }
 
+// Close releases client resources and returns nil because the backend owns any connection.
 func (c *queryClient) Close() error {
 	return nil
 }

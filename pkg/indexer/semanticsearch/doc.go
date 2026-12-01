@@ -1,59 +1,27 @@
-// Package semanticsearch provides a view-specialized indexer for vector search.
+// Package semanticsearch provides worker and query clients for vector-search indexes.
 //
-// Application workers project PGCQRS events into embeddings; query clients issue
-// similarity searches with vectors supplied by the application. The service owns
-// vector state, search/version RPCs, and the reported last-indexed position. It
-// does not watch PGCQRS, embed text, or own the consumer lock.
+// Application code projects PGCQRS events into caller-supplied embeddings and queries them by
+// similarity. This package owns client wiring; it does not embed text, implement storage, serve
+// RPCs, or apply migrations. Use vector for domain types, vectorpg for durable storage, the
+// service subpackage for the server, and fnv1a only as a demo/test helper.
 //
-// # Quick Start
+// # Mental Model
 //
-// The runnable example at examples/semantic-search shows the complete flow:
+// [WithWorker] registers declared event kinds and runs a pump against the PGCQRS consumer lock;
+// its [EventHandler] returns [vector.Mutations] or skips. [WithQuery] creates a [QueryClient] for
+// search and version reads. [SearchResults] carries matches and a [Status] of OK, Stale, or
+// Timeout; [WithKinds], [WithHandler], [TopK], [After], and [UntilIndexed] shape those calls.
 //
-//   - Load environment configuration into v1.Config and create a v1.System.
-//   - Choose an [Index] with domain, stream, and index name.
-//   - Declare event kinds with [WithKinds] and a projection with [WithHandler].
-//   - Create [WithWorker], wait for `indexer.PumpStateWatching`, then create [WithQuery].
-//   - Call [QueryClient.Search] with an [Encoding], a query vector, and options
-//     such as [TopK] and [UntilIndexed].
+// See examples/semantic-search for host wiring and docs/semantic-search.md for operator
+// activation, URLs, topologies, and migrations.
 //
-// A handler returns [Mutations] with upserts and deletes. A nil or empty result
-// records a skip so the index position still advances; use `WorkerClient.Skip`
-// when the reason matters. [Index] identity is (domain, stream, index), and the
-// declared kind set is bound to that identity. Use a new index name to change it.
+// # Contracts
 //
-// # BYO Vectors and Search
-//
-// Embeddings are supplied by the caller. [Upsert] carries an opaque key, vector,
-// text, and minimal metadata; [Delete] removes one key. An [Encoding] is the logical
-// (name, dimension) pair that scopes vectors. Search is cosine-only and ordered
-// most-similar-first; [SearchResults] reports [Status] as OK, Stale, or Timeout.
-// The fnv1a subpackage is a deterministic lexical helper for demos and tests, not
-// a server-side embedding service.
-//
-// # Positions and Waits
-//
-// The PGCQRS consumer position is the worker resume authority. Vector-store position
-// is reported as last_indexed_event_id for version reads and waits. [After] reports
-// Stale without waiting; [UntilIndexed] waits server-side for a relative timeout.
-// Version waits use a process-local notifier, so deploy one active search-service
-// instance per index.
-//
-// # Topology and Connectivity
-//
-// [WithWorker] and [WithQuery] resolve a backend from the v1.System semantic-search
-// subsystem: in-process memory, the co-hosted gRPC service, or a dedicated
-// PGCQRS_SEMANTIC_SEARCH_SERVICE_URL endpoint. Workers still need PGCQRS memory or
-// gRPC transport for the pump and consumer lock; a configured endpoint permits
-// query-only clients on HTTP hosts. [WithMemory] overrides the configured backend
-// for tests.
-//
-// See docs/semantic-search.md for operator activation, URLs, topologies, and
-// migration commands.
-//
-// # Storage Internals
-//
-// [MemoryStore] and [PostgresStore] implement the vector [Store]: dimension-aware
-// encoding scopes, atomic event mutation and position commits, and store-owned
-// positions. [MigrateVectorDB] applies the embedded VectorChord schema with a
-// DDL-capable URL; services use a DML-capable URL at runtime.
+// [vector.Index] identity is (domain, stream, index), and declared kinds are bound to it; change
+// kinds by using a new index name. A nil or empty handler result records a Skip so vector-store
+// position advances. The PGCQRS consumer position is the worker resume authority; vector-store
+// position is reporting state returned as last_indexed_event_id. Search is cosine-only and ordered
+// most-similar-first. Version waits are process-local, so run one active search-service instance
+// per index. Workers require a memory or gRPC PGCQRS transport for the pump and lock; a dedicated
+// endpoint permits query-only clients on HTTP hosts. [WithHolder] is an observability label only.
 package semanticsearch

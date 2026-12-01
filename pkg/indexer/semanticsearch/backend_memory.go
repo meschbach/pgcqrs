@@ -4,37 +4,42 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 )
 
+// backend_memory.go does the in-process backend and framework-side position waits. It must not own
+// the store or provide service notifications; those belong to the caller and service package.
+
 // memoryBackend executes semantic-search operations against a shared in-process
-// Store. It owns framework-side version waits because no service notifier exists.
-// The Store is owned by the system or an explicit WithMemory option.
+// VectorStore. It owns framework-side version waits because no service notifier exists.
+// The VectorStore is owned by the system or an explicit WithMemory option.
 type memoryBackend struct {
-	store Store
+	store VectorStore
 }
 
 // Apply normalizes skip and empty outcomes so the store advances position.
-func (b *memoryBackend) Apply(ctx context.Context, index Index, eventID int64, outcome applyOutcome) error {
+func (b *memoryBackend) Apply(ctx context.Context, index vector.Index, eventID int64, outcome applyOutcome) error {
 	if err := outcome.validate(); err != nil {
 		return err
 	}
 	mutations := outcome.mutations
 	if outcome.skip || mutations == nil {
-		mutations = &Mutations{}
+		mutations = &vector.Mutations{}
 	}
 	return b.store.Apply(ctx, index, eventID, mutations)
 }
 
 // Search resolves version status locally before querying the shared store.
 func (b *memoryBackend) Search(
-	ctx context.Context, index Index, encoding Encoding, query []float32, cfg searchConfig,
+	ctx context.Context, index vector.Index, encoding vector.Encoding, query []float32, cfg searchConfig,
 ) (*SearchResults, error) {
 	position, missing, err := memoryPosition(ctx, b.store, index)
 	if err != nil {
 		return nil, err
 	}
 	if missing && noVersionConstraint(cfg) {
-		return nil, &IndexNotFoundError{Index: index}
+		return nil, &vector.IndexNotFoundError{Index: index}
 	}
 	status, position, err := memorySearchStatus(ctx, b.store, index, position, cfg)
 	if err != nil {
@@ -42,7 +47,7 @@ func (b *memoryBackend) Search(
 	}
 	if deferredMemoryStatus(missing, status) {
 		return &SearchResults{
-			Results:            []SearchResult{},
+			Results:            []vector.SearchResult{},
 			Status:             status,
 			LastIndexedEventID: position,
 			Encoding:           encoding,
@@ -56,7 +61,7 @@ func (b *memoryBackend) Search(
 }
 
 // Version reports the shared store's current position.
-func (b *memoryBackend) Version(ctx context.Context, index Index) (int64, error) {
+func (b *memoryBackend) Version(ctx context.Context, index vector.Index) (int64, error) {
 	version, _, err := memoryPosition(ctx, b.store, index)
 	if err != nil {
 		return 0, err
@@ -72,9 +77,13 @@ func deferredMemoryStatus(missing bool, status Status) bool {
 	return missing && status != StatusOK
 }
 
-func memoryPosition(ctx context.Context, store Store, index Index) (position int64, missing bool, err error) {
+func memoryPosition(
+	ctx context.Context,
+	store VectorStore,
+	index vector.Index,
+) (position int64, missing bool, err error) {
 	position, err = store.Position(ctx, index)
-	var notFound *IndexNotFoundError
+	var notFound *vector.IndexNotFoundError
 	if errors.As(err, &notFound) {
 		return 0, true, nil
 	}
@@ -82,7 +91,7 @@ func memoryPosition(ctx context.Context, store Store, index Index) (position int
 }
 
 func memorySearchStatus(
-	ctx context.Context, store Store, index Index, position int64, cfg searchConfig,
+	ctx context.Context, store VectorStore, index vector.Index, position int64, cfg searchConfig,
 ) (Status, int64, error) {
 	if cfg.hasUntil {
 		reached, err := waitForPosition(ctx, store, index, cfg.until, cfg.timeout)
@@ -106,7 +115,13 @@ func memorySearchStatus(
 
 // waitForPosition implements framework-side version waits for in-process
 // stores; callers never poll. A zero budget checks the position once.
-func waitForPosition(ctx context.Context, store Store, index Index, target int64, timeout time.Duration) (bool, error) {
+func waitForPosition(
+	ctx context.Context,
+	store VectorStore,
+	index vector.Index,
+	target int64,
+	timeout time.Duration,
+) (bool, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		position, _, err := memoryPosition(ctx, store, index)

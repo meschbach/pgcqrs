@@ -16,6 +16,7 @@ import (
 	"github.com/meschbach/pgcqrs/pkg/indexer"
 	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/fnv1a"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 )
 
@@ -33,7 +34,7 @@ type incident struct {
 	Detail  string `json:"detail"`
 }
 
-func projectIncident(encoder *fnv1a.Encoder, envelope v1.Envelope, raw json.RawMessage) (*semanticsearch.Mutations, error) {
+func projectIncident(encoder *fnv1a.Encoder, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 	var event incident
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return nil, err
@@ -41,9 +42,9 @@ func projectIncident(encoder *fnv1a.Encoder, envelope v1.Envelope, raw json.RawM
 	if event.ID == "" {
 		return nil, nil
 	}
-	encoding := semanticsearch.Encoding{Encoder: encoderName, Dimension: encoderDimension}
+	encoding := vector.Encoding{Encoder: encoderName, Dimension: encoderDimension}
 	if envelope.Kind == "IncidentResolved" {
-		return &semanticsearch.Mutations{Deletes: []semanticsearch.Delete{
+		return &vector.Mutations{Deletes: []vector.Delete{
 			{Key: event.ID, Encoding: encoding},
 			{Key: event.ID + "/detail", Encoding: encoding},
 		}}, nil
@@ -52,8 +53,8 @@ func projectIncident(encoder *fnv1a.Encoder, envelope v1.Envelope, raw json.RawM
 		return nil, nil
 	}
 	detail := strings.TrimSpace(event.Summary + " " + event.Detail)
-	return &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{
+	return &vector.Mutations{
+		Upserts: []vector.Upsert{
 			{
 				Key:      event.ID,
 				Encoding: encoding,
@@ -69,7 +70,7 @@ func projectIncident(encoder *fnv1a.Encoder, envelope v1.Envelope, raw json.RawM
 				Metadata: map[string]any{"kind": "incident", "id": event.ID},
 			},
 		},
-		Deletes: []semanticsearch.Delete{{Key: "stale/" + event.ID, Encoding: encoding}},
+		Deletes: []vector.Delete{{Key: "stale/" + event.ID, Encoding: encoding}},
 	}, nil
 }
 
@@ -88,10 +89,10 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	index := semanticsearch.Index{Domain: app, Stream: stream, Name: indexName}
+	index := vector.Index{Domain: app, Stream: stream, Name: indexName}
 	workerOpts := []semanticsearch.WorkerOption{
 		semanticsearch.WithKinds("IncidentCreated", "IncidentUpdated", "IncidentResolved"),
-		semanticsearch.WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*semanticsearch.Mutations, error) {
+		semanticsearch.WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 			return projectIncident(encoder, envelope, raw)
 		}),
 	}
@@ -129,7 +130,7 @@ func main() {
 	}
 
 	queryText := "authentication failure login"
-	results, err := query.Search(ctx, semanticsearch.Encoding{Encoder: encoderName, Dimension: encoderDimension},
+	results, err := query.Search(ctx, vector.Encoding{Encoder: encoderName, Dimension: encoderDimension},
 		encoder.Encode(queryText), semanticsearch.TopK(3), semanticsearch.UntilIndexed(lastEvent, 5*time.Second))
 	if err != nil {
 		panic(err)

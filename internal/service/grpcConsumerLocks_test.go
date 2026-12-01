@@ -293,14 +293,14 @@ func TestGrpcConsumerLock_TryAcquire_ConflictReturnsSentinel(t *testing.T) {
 
 	// holder1 acquires
 	_, err := lockService.TryAcquire(ctx, &ipc.TryAcquireIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder1, TtlSeconds: 30,
 	})
 	require.NoError(t, err)
 
 	// holder2 conflicts
 	out, err := lockService.TryAcquire(ctx, &ipc.TryAcquireIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder2, TtlSeconds: 30,
 	})
 	require.NoError(t, err)
@@ -329,7 +329,7 @@ func TestGrpcConsumerLock_WaitForLock_ReturnsStoredPosition(t *testing.T) {
 
 	// Set position via heartbeat (requires lock held)
 	acquireOut, err := lockService.TryAcquire(ctx, &ipc.TryAcquireIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder, TtlSeconds: 30,
 	})
 	require.NoError(t, err)
@@ -340,7 +340,7 @@ func TestGrpcConsumerLock_WaitForLock_ReturnsStoredPosition(t *testing.T) {
 
 	// Release and re-acquire via WaitForLock
 	_, err = lockService.Release(ctx, &ipc.ReleaseIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder,
 	})
 	require.NoError(t, err)
@@ -407,9 +407,9 @@ func TestGrpcConsumerLock_WaitForLock_BlocksUntilReleased_PropagatesPosition(t *
 
 	// holder1 releases
 	_, err = lockService.Release(ctx, &ipc.ReleaseIn{
-		Events:     &ipc.DomainStream{Domain: domain, Stream: stream},
-		Consumer:   consumer,
-		Holder:     holder1,
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
+		Consumer: consumer,
+		Holder:   holder1,
 	})
 	require.NoError(t, err)
 

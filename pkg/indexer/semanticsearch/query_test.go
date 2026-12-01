@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/stretchr/testify/assert"
@@ -143,7 +145,7 @@ func TestWithQueryGRPCSearchOptionsAndResponse(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 
-	results, err := client.Search(t.Context(), Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0},
+	results, err := client.Search(t.Context(), vector.Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0},
 		TopK(2), MinScore(0.25), Predicates(map[string]any{"tenant": "acme"}), After(8), UntilIndexed(9, 30*time.Millisecond))
 	require.NoError(t, err)
 	require.Len(t, results.Results, 1)
@@ -153,7 +155,7 @@ func TestWithQueryGRPCSearchOptionsAndResponse(t *testing.T) {
 	assert.InDelta(t, 0.92, results.Results[0].Score, 0.0001)
 	assert.Equal(t, StatusStale, results.Status)
 	assert.Equal(t, int64(9), results.LastIndexedEventID)
-	assert.Equal(t, Encoding{Encoder: "fnv1a", Dimension: 3}, results.Encoding)
+	assert.Equal(t, vector.Encoding{Encoder: "fnv1a", Dimension: 3}, results.Encoding)
 
 	requests := service.SearchRequests()
 	require.Len(t, requests, 1)
@@ -165,7 +167,7 @@ func TestWithQueryGRPCSearchOptionsAndResponse(t *testing.T) {
 	assert.Equal(t, int64(9), request.GetUntilVersion())
 	assert.Equal(t, int64(30), request.GetTimeoutMs())
 	assert.Zero(t, request.GetAfterVersion())
-	assert.Equal(t, "semanticsearch-shop.orders.grpc-query", ConsumerNameParts(Index{
+	assert.Equal(t, "semanticsearch-shop.orders.grpc-query", vector.ConsumerNameParts(vector.Index{
 		Domain: request.GetScope().GetDomain(), Stream: request.GetScope().GetStream(), Name: request.GetScope().GetIndex(),
 	}))
 
@@ -184,8 +186,8 @@ func TestWithQueryGRPCErrorTranslation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 
-	_, err = client.Search(t.Context(), Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0})
-	var missing *EncodingNotFoundError
+	_, err = client.Search(t.Context(), vector.Encoding{Encoder: "fnv1a", Dimension: 3}, []float32{1, 0, 0})
+	var missing *vector.EncodingNotFoundError
 	require.ErrorAs(t, err, &missing)
 }
 
@@ -195,9 +197,9 @@ func TestWithQueryMemorySearchStatusOptions(t *testing.T) {
 	sys := v1.NewSystem(v1.NewMemoryTransport())
 	t.Cleanup(func() { require.NoError(t, sys.Close()) })
 	index := testIndex("memory-query")
-	store := NewMemoryStore()
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
-	require.NoError(t, store.Apply(t.Context(), index, 1, &Mutations{Upserts: []Upsert{
+	store := vector.NewMemoryStore()
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
+	require.NoError(t, store.Apply(t.Context(), index, 1, &vector.Mutations{Upserts: []vector.Upsert{
 		{Key: "match", Encoding: encoding, Vector: []float32{1, 0, 0}, Metadata: map[string]any{"tenant": "acme"}},
 		{Key: "other", Encoding: encoding, Vector: []float32{0, 1, 0}, Metadata: map[string]any{"tenant": "other"}},
 	}}))
@@ -233,8 +235,8 @@ func TestWithQueryMemoryWaitsForFirstWrite(t *testing.T) {
 	sys := v1.NewSystem(v1.NewMemoryTransport())
 	t.Cleanup(func() { require.NoError(t, sys.Close()) })
 	index := testIndex("memory-first-write")
-	store := NewMemoryStore()
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	store := vector.NewMemoryStore()
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
 	client, err := WithQuery(t.Context(), sys, index, WithMemory(store))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
@@ -245,7 +247,7 @@ func TestWithQueryMemoryWaitsForFirstWrite(t *testing.T) {
 	go func() {
 		select {
 		case <-time.After(20 * time.Millisecond):
-			written <- store.Apply(ctx, index, 7, &Mutations{Upserts: []Upsert{
+			written <- store.Apply(ctx, index, 7, &vector.Mutations{Upserts: []vector.Upsert{
 				{Key: "first", Encoding: encoding, Vector: []float32{1, 0, 0}},
 			}})
 		case <-ctx.Done():
@@ -263,10 +265,10 @@ func TestWithQueryMemoryWaitsForFirstWrite(t *testing.T) {
 
 func TestWithQuerySearchValidation(t *testing.T) {
 	t.Parallel()
-	client := &queryClient{index: testIndex("validation"), backend: &memoryBackend{store: NewMemoryStore()}}
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	client := &queryClient{index: testIndex("validation"), backend: &memoryBackend{store: vector.NewMemoryStore()}}
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
 
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	_, err := client.Search(t.Context(), encoding, []float32{1, 0, 0}, TopK(-1))
 	require.ErrorAs(t, err, &validation)
 	_, err = client.Search(t.Context(), encoding, []float32{1, 0, 0}, UntilIndexed(1, -time.Second))

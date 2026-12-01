@@ -103,8 +103,12 @@ The semantic-search schema SHALL be created in a fresh or explicitly unwound vec
 - **WHEN** an operator points the new migrator or service at a vector database containing legacy embedding data
 - **THEN** no legacy vectors, encoders, or positions are imported and the operator uses a fresh or unwound database
 
-### Requirement: Vector store owns schema and migrations
-The `semanticsearch` vector store SHALL own its VectorChord schema via embedded migrations applied by the migrator command with a DDL-capable DSN, not by service startup with the runtime app DSN. State SHALL be current-only with no history, tombstones, or background vacuum; deletes SHALL be immediate. One migration set SHALL be owned per vector database.
+### Requirement: Schema migrations are command-owned
+The `semanticsearch/migrations` package SHALL own the VectorChord schema via embedded migrations applied
+by the `./migrator vector` command with a DDL-capable DSN, not by service startup or
+`vectorpg.PostgresStore` with the runtime app DSN. State SHALL be current-only with no history,
+tombstones, or background vacuum; deletes SHALL be immediate. One migration set SHALL be owned per
+vector database.
 
 #### Scenario: Migrator applies schema on deploy
 - **WHEN** an operator runs `./migrator vector up` with a DDL-capable vector database URL

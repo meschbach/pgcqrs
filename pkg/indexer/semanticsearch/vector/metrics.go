@@ -1,4 +1,4 @@
-package model
+package vector
 
 import (
 	"context"
@@ -9,8 +9,11 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
+// metrics.go defines store operation and mutation instruments. It does not implement storage or
+// client-facing options.
+
 // MeterName identifies the semantic-search store meter.
-const MeterName = "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
+const MeterName = "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 
 // StoreMetrics instruments the vector store's own path. Every series is
 // attributed to the deterministic consumer name and index scope; search and
@@ -75,7 +78,13 @@ func EncodingAttributes(encoding Encoding) []attribute.KeyValue {
 }
 
 // RecordOperation records one store operation's outcome.
-func (m *StoreMetrics) RecordOperation(ctx context.Context, operation string, index Index, encoding *Encoding, err error) {
+func (m *StoreMetrics) RecordOperation(
+	ctx context.Context,
+	operation string,
+	index Index,
+	encoding *Encoding,
+	err error,
+) {
 	outcome := "success"
 	if err != nil {
 		outcome = "failure"

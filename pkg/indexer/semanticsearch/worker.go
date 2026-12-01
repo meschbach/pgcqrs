@@ -9,20 +9,25 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	"github.com/meschbach/pgcqrs/pkg/indexer"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/meschbach/pgcqrs/pkg/v1/query2"
 	"go.opentelemetry.io/otel/trace"
 )
 
+// worker.go does the BYO worker: kind registration, pump construction, callback dispatch, and
+// client lifecycle. It must not implement vector storage or wire encoding.
+
 // EventHandler is the BYO projection callback. It receives one declared-kind
 // event at a time and returns the mutations to apply; nil or empty mutations
 // mean Skip. Errors implementing indexer.HandlerError keep pump recovery
 // semantics, so a recoverable error re-delivers the event after lock reacquisition.
-type EventHandler func(ctx context.Context, envelope v1.Envelope, rawJSON json.RawMessage) (*Mutations, error)
+type EventHandler func(ctx context.Context, envelope v1.Envelope, rawJSON json.RawMessage) (*vector.Mutations, error)
 
 type applyOutcome struct {
-	mutations *Mutations
+	mutations *vector.Mutations
 	skip      bool
 	reason    string
 }
@@ -34,7 +39,7 @@ func (o applyOutcome) validate() error {
 	if len(o.mutations.Upserts) == 0 && len(o.mutations.Deletes) == 0 {
 		return nil
 	}
-	return &ValidationError{Message: "skip outcome cannot carry mutations"}
+	return &vector.ValidationError{Message: "skip outcome cannot carry mutations"}
 }
 
 type pumpHandle interface {
@@ -44,7 +49,7 @@ type pumpHandle interface {
 }
 
 type workerClient struct {
-	index   Index
+	index   vector.Index
 	backend backend
 	handler EventHandler
 	pump    pumpHandle
@@ -56,23 +61,23 @@ type workerClient struct {
 // WithWorker creates a BYO worker for one index. It declares event kinds,
 // resolves semantic-search store connectivity, and starts the pump against the
 // pgcqrs consumer lock. Holder labels are observability-only; the consumer is
-// always ConsumerNameParts(index).
-func WithWorker(ctx context.Context, sys *v1.System, index Index, opts ...WorkerOption) (WorkerClient, error) {
-	cfg := workerConfig{holder: ConsumerNameParts(index), ttl: v1.DefaultLockTTL}
+// always vector.ConsumerNameParts(index).
+func WithWorker(ctx context.Context, sys *v1.System, index vector.Index, opts ...WorkerOption) (WorkerClient, error) {
+	cfg := workerConfig{holder: vector.ConsumerNameParts(index), ttl: v1.DefaultLockTTL}
 	for _, opt := range opts {
 		if opt != nil {
 			opt.applyWorker(&cfg)
 		}
 	}
 	if len(cfg.kinds) == 0 {
-		return nil, &ValidationError{Message: "worker requires at least one declared kind"}
+		return nil, &vector.ValidationError{Message: "worker requires at least one declared kind"}
 	}
 
 	backend, err := resolveBackend(sys, cfg.store)
 	if err != nil {
 		return nil, err
 	}
-	factory, err := buildPumpFactory(sys.Transport, cfg.holder, ConsumerNameParts(index), cfg.ttl)
+	factory, err := buildPumpFactory(sys.Transport, cfg.holder, vector.ConsumerNameParts(index), cfg.ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +123,21 @@ func (w *workerIndexer) Query() *query2.Query {
 	return query
 }
 
-func isEmpty(mutations *Mutations) bool {
+func isEmpty(mutations *vector.Mutations) bool {
 	return mutations == nil || (len(mutations.Upserts) == 0 && len(mutations.Deletes) == 0)
 }
 
-func buildPumpFactory(transport v1.Transport, holder, consumer string, ttl time.Duration) (func(indexer.Indexer) pumpHandle, error) {
+func buildPumpFactory(
+	transport v1.Transport,
+	holder, consumer string,
+	ttl time.Duration,
+) (func(indexer.Indexer) pumpHandle, error) {
 	feature, ok := transport.(v1.LockWireFeature)
 	if !ok {
-		return nil, fmt.Errorf("transport %T cannot back a semantic-search worker: consumer locks require memory or gRPC", transport)
+		return nil, fmt.Errorf(
+			"transport %T cannot back a semantic-search worker: consumer locks require memory or gRPC",
+			transport,
+		)
 	}
 	connectivity := feature.LockConnectivity()
 	options := []indexer.Option{indexer.WithConsumer(consumer), indexer.WithTTL(ttl)}
@@ -168,7 +180,7 @@ func (c *workerClient) finishCallback(ctx context.Context, span trace.Span, err 
 
 // Apply applies one event's mutations through the semantic-search store. An
 // empty mutation set is recorded as a Skip so position still advances.
-func (c *workerClient) Apply(ctx context.Context, eventID int64, mutations *Mutations) error {
+func (c *workerClient) Apply(ctx context.Context, eventID int64, mutations *vector.Mutations) error {
 	if isEmpty(mutations) {
 		return c.Skip(ctx, eventID, "no mutations")
 	}
@@ -214,6 +226,7 @@ func (c *workerClient) State() indexer.PumpState {
 	return c.pump.State()
 }
 
+// Close cancels the pump without waiting for it to exit.
 func (c *workerClient) Close() error {
 	if c.cancel != nil {
 		c.cancel()

@@ -1,4 +1,4 @@
-package model
+package vector
 
 import (
 	"context"
@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 )
+
+// memory_store.go implements the concurrency-safe in-memory vector store. It does not persist
+// state or own client wiring.
 
 type memoryEncodingKey struct {
 	encoder   string
@@ -176,7 +180,15 @@ func commitMemoryMutations(ctx context.Context, state *memoryIndex, index Index,
 }
 
 // Search ranks the current vectors of one encoding scope by cosine similarity.
-func (m *MemoryStore) Search(ctx context.Context, index Index, encoding Encoding, query []float32, topK int, minScore float32, predicates map[string]any) (results []SearchResult, problem error) {
+func (m *MemoryStore) Search(
+	ctx context.Context,
+	index Index,
+	encoding Encoding,
+	query []float32,
+	topK int,
+	minScore float32,
+	predicates map[string]any,
+) (results []SearchResult, problem error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.memoryStore.search")
 	defer func() {
 		if problem != nil {
@@ -210,7 +222,15 @@ func (m *MemoryStore) Search(ctx context.Context, index Index, encoding Encoding
 	return collectMemoryResults(state, consumer, encoding, padded, topK, minScore, predicates), nil
 }
 
-func collectMemoryResults(state *memoryIndex, consumer string, encoding Encoding, query []float32, topK int, minScore float32, predicates map[string]any) []SearchResult {
+func collectMemoryResults(
+	state *memoryIndex,
+	consumer string,
+	encoding Encoding,
+	query []float32,
+	topK int,
+	minScore float32,
+	predicates map[string]any,
+) []SearchResult {
 	scope := memoryEncodingKey{encoder: encoding.Encoder, dimension: encoding.Dimension}
 	results := make([]SearchResult, 0)
 	for key, document := range state.documents {
@@ -230,7 +250,15 @@ func collectMemoryResults(state *memoryIndex, consumer string, encoding Encoding
 	return results
 }
 
-func memoryResultFor(scope memoryEncodingKey, key memoryDocumentKey, document memoryDocument, consumer string, query []float32, minScore float32, predicates map[string]any) (SearchResult, bool) {
+func memoryResultFor(
+	scope memoryEncodingKey,
+	key memoryDocumentKey,
+	document memoryDocument,
+	consumer string,
+	query []float32,
+	minScore float32,
+	predicates map[string]any,
+) (SearchResult, bool) {
 	if key.consumer != consumer || key.encoding != scope {
 		return SearchResult{}, false
 	}
@@ -339,82 +367,42 @@ func MetadataContains(predicates, metadata map[string]any) bool {
 	if len(predicates) == 0 {
 		return true
 	}
-	for key, want := range predicates {
-		got, ok := metadata[key]
-		if !ok || !jsonContainsValue(want, got) {
-			return false
-		}
-	}
-	return true
-}
-
-func jsonContainsValue(want, got any) bool {
-	wantValue, err := normalizeJSONValue(want)
+	normalizedPredicates, err := NormalizeMetadata(predicates)
 	if err != nil {
 		return false
 	}
-	gotValue, err := normalizeJSONValue(got)
+	normalizedMetadata, err := NormalizeMetadata(metadata)
 	if err != nil {
 		return false
 	}
-	return containsNormalized(wantValue, gotValue)
-}
-
-func normalizeJSONValue(value any) (any, error) {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	var normalized any
-	if err := json.Unmarshal(encoded, &normalized); err != nil {
-		return nil, err
-	}
-	return normalized, nil
+	return containsNormalized(normalizedPredicates, normalizedMetadata)
 }
 
 func containsNormalized(want, got any) bool {
 	switch wantValue := want.(type) {
 	case map[string]any:
-		return objectContains(wantValue, got)
+		gotObject, ok := got.(map[string]any)
+		if !ok {
+			return false
+		}
+		for key, wantField := range wantValue {
+			gotField, ok := gotObject[key]
+			if !ok || !containsNormalized(wantField, gotField) {
+				return false
+			}
+		}
+		return true
 	case []any:
-		return arrayContains(wantValue, got)
+		gotArray, ok := got.([]any)
+		if !ok {
+			return false
+		}
+		return slices.ContainsFunc(wantValue, func(wantElement any) bool {
+			return slices.ContainsFunc(gotArray, func(gotElement any) bool {
+				return containsNormalized(wantElement, gotElement)
+			})
+		})
 	default:
 		return reflect.DeepEqual(want, got)
 	}
-}
-
-func objectContains(want map[string]any, got any) bool {
-	gotObject, ok := got.(map[string]any)
-	if !ok {
-		return false
-	}
-	for key, wantField := range want {
-		gotField, ok := gotObject[key]
-		if !ok || !containsNormalized(wantField, gotField) {
-			return false
-		}
-	}
-	return true
-}
-
-func arrayContains(want []any, got any) bool {
-	gotArray, ok := got.([]any)
-	if !ok {
-		return false
-	}
-	for _, wantElement := range want {
-		if !containsArrayElement(gotArray, wantElement) {
-			return false
-		}
-	}
-	return true
-}
-
-func containsArrayElement(gotArray []any, want any) bool {
-	for _, gotElement := range gotArray {
-		if containsNormalized(want, gotElement) {
-			return true
-		}
-	}
-	return false
 }

@@ -1,6 +1,13 @@
 package semanticsearch
 
-import "time"
+import (
+	"time"
+
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+)
+
+// client_options.go does functional options and their validation. It must not resolve a backend or
+// start a pump; those stay in backend.go, query.go, and worker.go.
 
 // WorkerOption configures a worker created by WithWorker.
 type WorkerOption interface {
@@ -22,14 +29,14 @@ type ClientOption interface {
 type workerConfig struct {
 	kinds   []string
 	holder  string
-	store   Store
+	store   VectorStore
 	ttl     time.Duration
 	handler EventHandler
 }
 
 type queryConfig struct {
 	holder string
-	store  Store
+	store  VectorStore
 }
 
 type clientOptionFunc func(*workerConfig, *queryConfig)
@@ -39,7 +46,7 @@ func (f clientOptionFunc) applyQuery(c *queryConfig)   { f(nil, c) }
 
 // WithMemory overrides the system-configured vector backend. Memory systems
 // auto-configure an in-memory backend shared by their worker and query clients.
-func WithMemory(store Store) ClientOption {
+func WithMemory(store VectorStore) ClientOption {
 	return clientOptionFunc(func(worker *workerConfig, query *queryConfig) {
 		if worker != nil {
 			worker.store = store
@@ -110,10 +117,10 @@ type searchConfig struct {
 // validate rejects negative limits and wait budgets before a request is sent.
 func (c searchConfig) validate() error {
 	if c.topK < 0 {
-		return &ValidationError{Message: "top_k must be non-negative"}
+		return &vector.ValidationError{Message: "top_k must be non-negative"}
 	}
 	if c.timeout < 0 {
-		return &ValidationError{Message: "until-indexed timeout must be non-negative"}
+		return &vector.ValidationError{Message: "until-indexed timeout must be non-negative"}
 	}
 	return nil
 }

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	semanticsearchgrpc "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -14,12 +14,12 @@ import (
 )
 
 type signalStore struct {
-	semanticsearch.Store
+	QueryStore
 	positionCalled chan struct{}
 }
 
-func (s *signalStore) Position(ctx context.Context, index semanticsearch.Index) (int64, error) {
-	position, err := s.Store.Position(ctx, index)
+func (s *signalStore) Position(ctx context.Context, index vector.Index) (int64, error) {
+	position, err := s.QueryStore.Position(ctx, index)
 	select {
 	case s.positionCalled <- struct{}{}:
 	default:
@@ -27,7 +27,7 @@ func (s *signalStore) Position(ctx context.Context, index semanticsearch.Index) 
 	return position, err
 }
 
-func searchRequest(index semanticsearch.Index, adjust func(*semanticsearchgrpc.SearchRequest)) *semanticsearchgrpc.SearchRequest {
+func searchRequest(index vector.Index, adjust func(*semanticsearchgrpc.SearchRequest)) *semanticsearchgrpc.SearchRequest {
 	req := &semanticsearchgrpc.SearchRequest{
 		Scope:        testScope(index),
 		Encoding:     testEncoding(),
@@ -45,12 +45,12 @@ func searchRequest(index semanticsearch.Index, adjust func(*semanticsearchgrpc.S
 func TestQueryHandlerSearchesAndReportsVersion(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("search")
-	require.NoError(t, store.Apply(t.Context(), index, 5, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{{
-			Key: "doc-1", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2},
+	require.NoError(t, store.Apply(t.Context(), index, 5, &vector.Mutations{
+		Upserts: []vector.Upsert{{
+			Key: "doc-1", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2},
 			Vector: []float32{1, 0}, Text: "doc-1 text",
 			Metadata: map[string]any{"labels": map[string]any{"team": "search"}},
 		}},
@@ -81,18 +81,18 @@ func TestQueryHandlerSearchesAndReportsVersion(t *testing.T) {
 func TestQueryHandlerPredicatesUseContainment(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("predicates")
-	require.NoError(t, store.Apply(t.Context(), index, 1, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{
+	require.NoError(t, store.Apply(t.Context(), index, 1, &vector.Mutations{
+		Upserts: []vector.Upsert{
 			{
-				Key: "match", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2},
+				Key: "match", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2},
 				Vector:   []float32{1, 0},
 				Metadata: map[string]any{"labels": map[string]any{"team": "search"}, "tags": []any{"r1", "r2"}},
 			},
 			{
-				Key: "other", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2},
+				Key: "other", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2},
 				Vector:   []float32{1, 0},
 				Metadata: map[string]any{"labels": map[string]any{"team": "docs"}, "tags": []any{"r1"}},
 			},
@@ -147,12 +147,12 @@ func TestQueryHandlerRejectsInvalidRequests(t *testing.T) {
 func TestQueryHandlerStatusWithoutWaiting(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("stale")
-	require.NoError(t, store.Apply(t.Context(), index, 2, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{{
-			Key: "doc", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
+	require.NoError(t, store.Apply(t.Context(), index, 2, &vector.Mutations{
+		Upserts: []vector.Upsert{{
+			Key: "doc", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
 		}},
 	}))
 
@@ -173,12 +173,12 @@ func TestQueryHandlerStatusWithoutWaiting(t *testing.T) {
 func TestQueryHandlerUntilVersionZeroTimeout(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("zero-timeout")
-	require.NoError(t, store.Apply(t.Context(), index, 2, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{{
-			Key: "doc", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
+	require.NoError(t, store.Apply(t.Context(), index, 2, &vector.Mutations{
+		Upserts: []vector.Upsert{{
+			Key: "doc", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
 		}},
 	}))
 
@@ -199,15 +199,15 @@ func TestQueryHandlerUntilVersionZeroTimeout(t *testing.T) {
 func TestQueryHandlerWaitsForUntilVersion(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	registry := NewNotifierRegistry()
 	signals := make(chan struct{}, 1)
-	query := NewQueryHandler(&signalStore{Store: store, positionCalled: signals}, registry)
+	query := NewQueryHandler(&signalStore{QueryStore: store, positionCalled: signals}, registry)
 	storeHandler := NewStoreHandler(store, registry)
 	index := testIndex("wait")
-	require.NoError(t, store.Apply(t.Context(), index, 1, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{{
-			Key: "seed", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
+	require.NoError(t, store.Apply(t.Context(), index, 1, &vector.Mutations{
+		Upserts: []vector.Upsert{{
+			Key: "seed", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
 		}},
 	}))
 
@@ -245,10 +245,10 @@ func TestQueryHandlerWaitsForUntilVersion(t *testing.T) {
 func TestQueryHandlerMissingIndexWaitsForFirstWrite(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	registry := NewNotifierRegistry()
 	signals := make(chan struct{}, 1)
-	query := NewQueryHandler(&signalStore{Store: store, positionCalled: signals}, registry)
+	query := NewQueryHandler(&signalStore{QueryStore: store, positionCalled: signals}, registry)
 	storeHandler := NewStoreHandler(store, registry)
 	index := testIndex("missing-index-wait")
 
@@ -285,12 +285,12 @@ func TestQueryHandlerMissingIndexWaitsForFirstWrite(t *testing.T) {
 func TestQueryHandlerWaitExpires(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("expired")
-	require.NoError(t, store.Apply(t.Context(), index, 1, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{{
-			Key: "doc", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
+	require.NoError(t, store.Apply(t.Context(), index, 1, &vector.Mutations{
+		Upserts: []vector.Upsert{{
+			Key: "doc", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
 		}},
 	}))
 
@@ -305,12 +305,12 @@ func TestQueryHandlerWaitExpires(t *testing.T) {
 func TestQueryHandlerUntilVersionTakesPrecedence(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("precedence")
-	require.NoError(t, store.Apply(t.Context(), index, 2, &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{{
-			Key: "doc", Encoding: semanticsearch.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
+	require.NoError(t, store.Apply(t.Context(), index, 2, &vector.Mutations{
+		Upserts: []vector.Upsert{{
+			Key: "doc", Encoding: vector.Encoding{Encoder: "byo", Dimension: 2}, Vector: []float32{1, 0},
 		}},
 	}))
 
@@ -332,7 +332,7 @@ func TestQueryHandlerUntilVersionTakesPrecedence(t *testing.T) {
 func TestQueryHandlerMissingIndexReportsVersionConstraints(t *testing.T) {
 	t.Parallel()
 
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	handler := NewQueryHandler(store, NewNotifierRegistry())
 	index := testIndex("missing-index")
 

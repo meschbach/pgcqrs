@@ -4,11 +4,14 @@ import (
 	"context"
 	"sync"
 
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
+
+// observability.go does the service tracer, request counters, and metric attributes. Exporter
+// setup and the parent package's client metrics are out of scope.
 
 const tracerName = "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/service"
 
@@ -60,7 +63,7 @@ func serviceMetricsSet() *serviceMetrics {
 	return observed.set
 }
 
-func indexAttributes(index semanticsearch.Index) []attribute.KeyValue {
+func indexAttributes(index vector.Index) []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String("consumer", consumerName(index)),
 		attribute.String("domain", index.Domain),
@@ -69,25 +72,30 @@ func indexAttributes(index semanticsearch.Index) []attribute.KeyValue {
 	}
 }
 
-func encodingAttributes(encoding semanticsearch.Encoding) []attribute.KeyValue {
+func encodingAttributes(encoding vector.Encoding) []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String("encoding", encoding.Encoder),
 		attribute.Int("dimension", encoding.Dimension),
 	}
 }
 
-func (m *serviceMetrics) recordApply(ctx context.Context, index semanticsearch.Index, outcome string) {
+func (m *serviceMetrics) recordApply(ctx context.Context, index vector.Index, outcome string) {
 	attributes := append(indexAttributes(index), attribute.String("outcome", outcome))
 	m.applies.Add(ctx, 1, metric.WithAttributes(attributes...))
 }
 
-func (m *serviceMetrics) recordSearch(ctx context.Context, index semanticsearch.Index, encoding semanticsearch.Encoding, status string) {
+func (m *serviceMetrics) recordSearch(
+	ctx context.Context,
+	index vector.Index,
+	encoding vector.Encoding,
+	status string,
+) {
 	attributes := append(indexAttributes(index), encodingAttributes(encoding)...)
 	attributes = append(attributes, attribute.String("outcome", status))
 	m.searches.Add(ctx, 1, metric.WithAttributes(attributes...))
 }
 
-func (m *serviceMetrics) recordVersion(ctx context.Context, index semanticsearch.Index, outcome string) {
+func (m *serviceMetrics) recordVersion(ctx context.Context, index vector.Index, outcome string) {
 	attributes := append(indexAttributes(index), attribute.String("outcome", outcome))
 	m.versions.Add(ctx, 1, metric.WithAttributes(attributes...))
 }

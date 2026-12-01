@@ -130,8 +130,7 @@ func MigratePrimaryDown(_ context.Context, config Config) error {
 }
 
 // MigrateVector runs the semantic-search vector database migrations from an
-// embedded FS. It is the internal plumbing beneath the public MigrateVectorDB
-// wrapper and the ./migrator vector up subcommand.
+// embedded FS. It backs the ./migrator vector up subcommand.
 func MigrateVector(_ context.Context, dbURL string) error {
 	return runMigrations(dbURL, vectormigrations.Vector, "vector", opUp)
 }

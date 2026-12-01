@@ -1,4 +1,4 @@
-package semanticsearch
+package vectorpg
 
 import (
 	"context"
@@ -8,13 +8,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+	"go.opentelemetry.io/otel"
 )
+
+// pgstore.go implements PostgreSQL/VectorChord vector storage. It does not own schema migrations
+// or pump resume state.
+
+var tracer = otel.Tracer("github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vectorpg")
 
 // stagedPostgresUpsert is a validated, padded write prepared before the
 // transaction starts.
 type stagedPostgresUpsert struct {
 	key      string
-	encoding Encoding
+	encoding vector.Encoding
 	eventID  int64
 	text     string
 	vector   string
@@ -25,7 +32,7 @@ type stagedPostgresUpsert struct {
 // stagedPostgresDelete is a validated delete prepared before the transaction.
 type stagedPostgresDelete struct {
 	key      string
-	encoding Encoding
+	encoding vector.Encoding
 }
 
 type stagedPostgresMutations struct {
@@ -33,7 +40,7 @@ type stagedPostgresMutations struct {
 	deletes []stagedPostgresDelete
 }
 
-// PostgresStore implements [Store] against PostgreSQL with the VectorChord
+// PostgresStore implements vector storage against PostgreSQL with the VectorChord
 // extension. Multiple workers may share one vector database; rows are
 // partitioned by the deterministic consumer name and encoding scope.
 type PostgresStore struct {
@@ -41,7 +48,7 @@ type PostgresStore struct {
 }
 
 // NewPostgresStore creates a store over a pool targeting the vector database.
-// The schema must be applied with [MigrateVectorDB] before use.
+// The schema must be applied with `./migrator vector up` before use.
 func NewPostgresStore(db *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{db: db}
 }
@@ -49,17 +56,22 @@ func NewPostgresStore(db *pgxpool.Pool) *PostgresStore {
 // Apply commits one event's mutations and position in a single transaction.
 // Validation happens before the transaction, so an invalid batch changes
 // neither vectors nor position. Empty batches still record the position.
-func (s *PostgresStore) Apply(ctx context.Context, index Index, eventID int64, mutations *Mutations) (problem error) {
+func (s *PostgresStore) Apply(
+	ctx context.Context,
+	index vector.Index,
+	eventID int64,
+	mutations *vector.Mutations,
+) (problem error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.postgresStore.apply")
 	defer func() {
 		if problem != nil {
 			span.RecordError(problem)
 		}
 		span.End()
-		metricsSet().RecordOperation(ctx, "apply", index, nil, problem)
+		vector.MetricsSet().RecordOperation(ctx, "apply", index, nil, problem)
 	}()
 
-	consumer := ConsumerNameParts(index)
+	consumer := vector.ConsumerNameParts(index)
 	staged, err := stagePostgresMutations(eventID, mutations)
 	if err != nil {
 		return err
@@ -75,7 +87,14 @@ func (s *PostgresStore) Apply(ctx context.Context, index Index, eventID int64, m
 }
 
 // applyStagedMutations commits every mutation and the position in one transaction.
-func applyStagedMutations(ctx context.Context, tx pgx.Tx, index Index, consumer string, eventID int64, staged stagedPostgresMutations) error {
+func applyStagedMutations(
+	ctx context.Context,
+	tx pgx.Tx,
+	index vector.Index,
+	consumer string,
+	eventID int64,
+	staged stagedPostgresMutations,
+) error {
 	indexID, err := ensureIndex(ctx, tx, index, consumer)
 	if err != nil {
 		return err
@@ -94,17 +113,17 @@ func applyStagedMutations(ctx context.Context, tx pgx.Tx, index Index, consumer 
 }
 
 // recordStagedMutations reports committed mutations with their encoding scopes.
-func recordStagedMutations(ctx context.Context, index Index, staged stagedPostgresMutations) {
+func recordStagedMutations(ctx context.Context, index vector.Index, staged stagedPostgresMutations) {
 	for i := range staged.upserts {
-		metricsSet().RecordMutation(ctx, index, staged.upserts[i].encoding, "upsert")
+		vector.MetricsSet().RecordMutation(ctx, index, staged.upserts[i].encoding, "upsert")
 	}
 	for i := range staged.deletes {
-		metricsSet().RecordMutation(ctx, index, staged.deletes[i].encoding, "delete")
+		vector.MetricsSet().RecordMutation(ctx, index, staged.deletes[i].encoding, "delete")
 	}
 }
 
 // stagePostgresMutations validates, pads, and serializes all mutations up front.
-func stagePostgresMutations(eventID int64, mutations *Mutations) (stagedPostgresMutations, error) {
+func stagePostgresMutations(eventID int64, mutations *vector.Mutations) (stagedPostgresMutations, error) {
 	var staged stagedPostgresMutations
 	if mutations == nil {
 		return staged, nil
@@ -127,16 +146,16 @@ func stagePostgresMutations(eventID int64, mutations *Mutations) (stagedPostgres
 }
 
 // stagePostgresUpsert validates and serializes one upsert.
-func stagePostgresUpsert(eventID int64, upsert *Upsert) (stagedPostgresUpsert, error) {
-	padded, err := ValidateVector(upsert.Encoding, upsert.Vector)
+func stagePostgresUpsert(eventID int64, upsert *vector.Upsert) (stagedPostgresUpsert, error) {
+	padded, err := vector.ValidateVector(upsert.Encoding, upsert.Vector)
 	if err != nil {
 		return stagedPostgresUpsert{}, err
 	}
-	vector, err := vectorJSON(padded)
+	encodedVector, err := vector.MarshalVector(padded)
 	if err != nil {
 		return stagedPostgresUpsert{}, err
 	}
-	metadata, err := normalizeMetadata(upsert.Metadata)
+	metadata, err := vector.NormalizeMetadata(upsert.Metadata)
 	if err != nil {
 		return stagedPostgresUpsert{}, err
 	}
@@ -144,7 +163,7 @@ func stagePostgresUpsert(eventID int64, upsert *Upsert) (stagedPostgresUpsert, e
 	if err != nil {
 		return stagedPostgresUpsert{}, fmt.Errorf("marshal metadata: %w", err)
 	}
-	table, err := physicalTable(upsert.Encoding.Dimension)
+	table, err := vector.PhysicalTable(upsert.Encoding.Dimension)
 	if err != nil {
 		return stagedPostgresUpsert{}, err
 	}
@@ -153,22 +172,22 @@ func stagePostgresUpsert(eventID int64, upsert *Upsert) (stagedPostgresUpsert, e
 		encoding: upsert.Encoding,
 		eventID:  eventID,
 		text:     upsert.Text,
-		vector:   vector,
+		vector:   encodedVector,
 		metadata: metadataJSON,
 		table:    table,
 	}, nil
 }
 
 // stagePostgresDelete validates one delete without a vector.
-func stagePostgresDelete(deletion Delete) (stagedPostgresDelete, error) {
-	if err := validateDeleteEncoding(deletion.Encoding); err != nil {
+func stagePostgresDelete(deletion vector.Delete) (stagedPostgresDelete, error) {
+	if err := vector.ValidateDeleteEncoding(deletion.Encoding); err != nil {
 		return stagedPostgresDelete{}, err
 	}
 	return stagedPostgresDelete{key: deletion.Key, encoding: deletion.Encoding}, nil
 }
 
 // ensureIndex upserts the consumer's index row and returns its ID.
-func ensureIndex(ctx context.Context, tx pgx.Tx, index Index, consumer string) (int64, error) {
+func ensureIndex(ctx context.Context, tx pgx.Tx, index vector.Index, consumer string) (int64, error) {
 	var indexID int64
 	err := tx.QueryRow(ctx, `
 		INSERT INTO indexes (consumer, domain, stream, name) VALUES ($1, $2, $3, $4)
@@ -183,7 +202,7 @@ func ensureIndex(ctx context.Context, tx pgx.Tx, index Index, consumer string) (
 
 // ensureEncoding creates the (encoder, logical dimension) scope on first use.
 // A scope already recorded for the encoder must keep its original dimension.
-func ensureEncoding(ctx context.Context, tx pgx.Tx, indexID int64, encoding Encoding) (int64, error) {
+func ensureEncoding(ctx context.Context, tx pgx.Tx, indexID int64, encoding vector.Encoding) (int64, error) {
 	var encodingID int64
 	var dimension int
 	err := tx.QueryRow(ctx, `
@@ -194,7 +213,7 @@ func ensureEncoding(ctx context.Context, tx pgx.Tx, indexID int64, encoding Enco
 		return 0, fmt.Errorf("ensure encoding %q: %w", encoding.Encoder, err)
 	}
 	if dimension != encoding.Dimension {
-		return 0, &ValidationError{Message: fmt.Sprintf(
+		return 0, &vector.ValidationError{Message: fmt.Sprintf(
 			"encoding %q was written with dimension %d, cannot write dimension %d",
 			encoding.Encoder, dimension, encoding.Dimension)}
 	}
@@ -244,7 +263,7 @@ func applyPostgresDelete(ctx context.Context, tx pgx.Tx, indexID int64, deletion
 	if err != nil {
 		return fmt.Errorf("resolve delete encoding %q: %w", deletion.encoding.Encoder, err)
 	}
-	for _, dimension := range physicalDimensions {
+	for _, dimension := range vector.PhysicalDimensions {
 		table := fmt.Sprintf("%d", dimension)
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			DELETE FROM documents_%s WHERE encoding_id = $1 AND "key" = $2`, table),
@@ -269,30 +288,38 @@ func writePosition(ctx context.Context, tx pgx.Tx, consumer string, eventID int6
 }
 
 // Search ranks the current vectors of one encoding scope by cosine similarity.
-func (s *PostgresStore) Search(ctx context.Context, index Index, encoding Encoding, query []float32, topK int, minScore float32, predicates map[string]any) (results []SearchResult, problem error) {
+func (s *PostgresStore) Search(
+	ctx context.Context,
+	index vector.Index,
+	encoding vector.Encoding,
+	query []float32,
+	topK int,
+	minScore float32,
+	predicates map[string]any,
+) (results []vector.SearchResult, problem error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.postgresStore.search")
 	defer func() {
 		if problem != nil {
 			span.RecordError(problem)
 		}
 		span.End()
-		metricsSet().RecordOperation(ctx, "search", index, &encoding, problem)
+		vector.MetricsSet().RecordOperation(ctx, "search", index, &encoding, problem)
 	}()
 
-	padded, err := ValidateVector(encoding, query)
+	padded, err := vector.ValidateVector(encoding, query)
 	if err != nil {
 		return nil, err
 	}
-	consumer := ConsumerNameParts(index)
+	consumer := vector.ConsumerNameParts(index)
 	table, encodingID, err := s.resolveSearchScope(ctx, consumer, index, encoding)
 	if err != nil {
 		return nil, err
 	}
-	vector, err := vectorJSON(padded)
+	encodedVector, err := vector.MarshalVector(padded)
 	if err != nil {
 		return nil, err
 	}
-	statement, args, err := buildSearchQuery(table, encodingID, vector, minScore, predicates, topK)
+	statement, args, err := buildSearchQuery(table, encodingID, encodedVector, minScore, predicates, topK)
 	if err != nil {
 		return nil, err
 	}
@@ -306,15 +333,20 @@ func (s *PostgresStore) Search(ctx context.Context, index Index, encoding Encodi
 
 // resolveSearchScope is a pure lookup: the index and encoding must already
 // exist, and the recorded logical dimension must match the query exactly.
-func (s *PostgresStore) resolveSearchScope(ctx context.Context, consumer string, index Index, encoding Encoding) (table string, encodingID int64, err error) {
-	table, err = physicalTable(encoding.Dimension)
+func (s *PostgresStore) resolveSearchScope(
+	ctx context.Context,
+	consumer string,
+	index vector.Index,
+	encoding vector.Encoding,
+) (table string, encodingID int64, err error) {
+	table, err = vector.PhysicalTable(encoding.Dimension)
 	if err != nil {
 		return "", 0, err
 	}
 	var indexID int64
 	err = s.db.QueryRow(ctx, `SELECT id FROM indexes WHERE consumer = $1`, consumer).Scan(&indexID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, &IndexNotFoundError{Index: index}
+		return "", 0, &vector.IndexNotFoundError{Index: index}
 	}
 	if err != nil {
 		return "", 0, fmt.Errorf("resolve index: %w", err)
@@ -324,13 +356,13 @@ func (s *PostgresStore) resolveSearchScope(ctx context.Context, consumer string,
 		SELECT id, dimension FROM encodings WHERE index_id = $1 AND encoder = $2`,
 		indexID, encoding.Encoder).Scan(&encodingID, &dimension)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, &EncodingNotFoundError{Index: index, Encoding: encoding}
+		return "", 0, &vector.EncodingNotFoundError{Index: index, Encoding: encoding}
 	}
 	if err != nil {
 		return "", 0, fmt.Errorf("resolve encoding: %w", err)
 	}
 	if dimension != encoding.Dimension {
-		return "", 0, &ValidationError{Message: fmt.Sprintf(
+		return "", 0, &vector.ValidationError{Message: fmt.Sprintf(
 			"encoding %q was written with dimension %d, query uses dimension %d",
 			encoding.Encoder, dimension, encoding.Dimension)}
 	}
@@ -339,17 +371,24 @@ func (s *PostgresStore) resolveSearchScope(ctx context.Context, consumer string,
 
 // buildSearchQuery assembles the rank, threshold, and containment filters with
 // positional parameters. Score is 1 - cosine distance, higher is better.
-func buildSearchQuery(table string, encodingID int64, vector string, minScore float32, predicates map[string]any, topK int) (statement string, args []any, err error) {
+func buildSearchQuery(
+	table string,
+	encodingID int64,
+	queryVector string,
+	minScore float32,
+	predicates map[string]any,
+	topK int,
+) (statement string, args []any, err error) {
 	limit := topK
 	if limit <= 0 {
-		limit = defaultTopK
+		limit = vector.DefaultTopK
 	}
 	statement = fmt.Sprintf(`
 		SELECT d.event_id, d."key", d.text, d.metadata, 1 - (v.vector <=> $2::vector) AS score
 		FROM vectors_%[1]s v
 		JOIN documents_%[1]s d ON d.id = v.document_id
 		WHERE v.encoding_id = $1`, table)
-	args = []any{encodingID, vector}
+	args = []any{encodingID, queryVector}
 	next := 3
 	if minScore > 0 {
 		statement += fmt.Sprintf(" AND 1 - (v.vector <=> $2::vector) >= $%d", next)
@@ -359,7 +398,7 @@ func buildSearchQuery(table string, encodingID int64, vector string, minScore fl
 	if len(predicates) > 0 {
 		predicatesJSON, err := json.Marshal(predicates)
 		if err != nil {
-			return "", nil, &ValidationError{Message: fmt.Sprintf("predicates are not JSON-serializable: %v", err)}
+			return "", nil, &vector.ValidationError{Message: fmt.Sprintf("predicates are not JSON-serializable: %v", err)}
 		}
 		statement += fmt.Sprintf(" AND d.metadata @> $%d::jsonb", next)
 		args = append(args, string(predicatesJSON))
@@ -371,10 +410,10 @@ func buildSearchQuery(table string, encodingID int64, vector string, minScore fl
 }
 
 // scanSearchResults decodes query rows into search results.
-func scanSearchResults(rows pgx.Rows) ([]SearchResult, error) {
-	var results []SearchResult
+func scanSearchResults(rows pgx.Rows) ([]vector.SearchResult, error) {
+	var results []vector.SearchResult
 	for rows.Next() {
-		var result SearchResult
+		var result vector.SearchResult
 		var metadataJSON []byte
 		if err := rows.Scan(&result.EventID, &result.Key, &result.Text, &metadataJSON, &result.Score); err != nil {
 			return nil, fmt.Errorf("scan search result: %w", err)
@@ -390,20 +429,20 @@ func scanSearchResults(rows pgx.Rows) ([]SearchResult, error) {
 }
 
 // Position reads the consumer's last applied event ID.
-func (s *PostgresStore) Position(ctx context.Context, index Index) (position int64, problem error) {
+func (s *PostgresStore) Position(ctx context.Context, index vector.Index) (position int64, problem error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.postgresStore.position")
 	defer func() {
 		if problem != nil {
 			span.RecordError(problem)
 		}
 		span.End()
-		metricsSet().RecordOperation(ctx, "position", index, nil, problem)
+		vector.MetricsSet().RecordOperation(ctx, "position", index, nil, problem)
 	}()
 
-	consumer := ConsumerNameParts(index)
+	consumer := vector.ConsumerNameParts(index)
 	err := s.db.QueryRow(ctx, `SELECT position FROM positions WHERE consumer = $1`, consumer).Scan(&position)
 	if errors.Is(err, pgx.ErrNoRows) {
-		problem = &IndexNotFoundError{Index: index}
+		problem = &vector.IndexNotFoundError{Index: index}
 		return 0, problem
 	}
 	if err != nil {

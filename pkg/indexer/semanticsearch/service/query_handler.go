@@ -7,31 +7,54 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	semanticsearchgrpc "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	"go.opentelemetry.io/otel/trace"
 )
 
-// QueryHandler implements SemanticSearchQuery.Search and Version over a
-// semanticsearch.Store. Version waits use an index-scoped process-local
-// notifier rather than client polling or a shared vector-store subscription.
+// query_handler.go does the SemanticSearchQuery RPC surface over QueryStore. Ingestion, embedding,
+// and vector persistence are out of scope; Search waits depend on NotifierRegistry.
+
+// QueryStore is the storage contract required by the gRPC query handler.
+type QueryStore interface {
+	// Search returns current vectors in one encoding scope, ordered most-similar-first. Predicates
+	// use JSON-object containment and minScore excludes lower-scoring matches when positive.
+	Search(
+		ctx context.Context,
+		index vector.Index,
+		encoding vector.Encoding,
+		query []float32,
+		topK int,
+		minScore float32,
+		predicates map[string]any,
+	) ([]vector.SearchResult, error)
+	// Position reports the last committed event ID, or vector.IndexNotFoundError for an unwritten
+	// index.
+	Position(ctx context.Context, index vector.Index) (int64, error)
+}
+
+// QueryHandler implements SemanticSearchQuery.Search and Version over a QueryStore. Search's
+// until_version wait uses an index-scoped process-local notifier.
 type QueryHandler struct {
-	store     semanticsearch.Store
+	store     QueryStore
 	notifiers *NotifierRegistry
 
 	semanticsearchgrpc.UnimplementedSemanticSearchQueryServer
 }
 
-// NewQueryHandler creates a query handler over store. Passing the same
-// registry as the store handler is required for version waits to observe
-// applies; without one both handlers use the process-wide default registry.
-func NewQueryHandler(store semanticsearch.Store, registries ...*NotifierRegistry) *QueryHandler {
+// NewQueryHandler creates a query handler over store. Omit the registry to use the process-wide
+// default, or pass the same registry to both handlers so version waits observe local applies.
+func NewQueryHandler(store QueryStore, registries ...*NotifierRegistry) *QueryHandler {
 	return &QueryHandler{store: store, notifiers: selectedRegistry(registries)}
 }
 
-// Search validates a vector query, applies metadata containment through the
-// store, and reports OK, Stale, or Timeout against the requested version.
-func (h *QueryHandler) Search(ctx context.Context, req *semanticsearchgrpc.SearchRequest) (resp *semanticsearchgrpc.SearchResponse, problem error) {
+// Search validates a vector query, applies metadata containment through the store, and reports
+// OK, Stale, or Timeout against the requested version. A missing index with After or UntilIndexed
+// returns empty results with Stale or Timeout; otherwise it returns vector.IndexNotFoundError.
+func (h *QueryHandler) Search(
+	ctx context.Context,
+	req *semanticsearchgrpc.SearchRequest,
+) (resp *semanticsearchgrpc.SearchResponse, problem error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.query.search")
 	defer span.End()
 
@@ -51,7 +74,14 @@ func (h *QueryHandler) Search(ctx context.Context, req *semanticsearchgrpc.Searc
 	return resp, ErrorStatus(problem)
 }
 
-func (h *QueryHandler) runSearch(ctx context.Context, span trace.Span, req *semanticsearchgrpc.SearchRequest, index semanticsearch.Index, encoding semanticsearch.Encoding, resp **semanticsearchgrpc.SearchResponse) error {
+func (h *QueryHandler) runSearch(
+	ctx context.Context,
+	span trace.Span,
+	req *semanticsearchgrpc.SearchRequest,
+	index vector.Index,
+	encoding vector.Encoding,
+	resp **semanticsearchgrpc.SearchResponse,
+) error {
 	predicates, err := prepareSearch(span, req, index, encoding)
 	if err != nil {
 		return err
@@ -60,11 +90,22 @@ func (h *QueryHandler) runSearch(ctx context.Context, span trace.Span, req *sema
 	if err != nil {
 		return err
 	}
-	*resp, err = buildSearchResponse(results, encoding.Encoder, req.GetEncoding().GetDimension(), position, statusFor(req, position, status))
+	*resp, err = buildSearchResponse(
+		results,
+		encoding.Encoder,
+		req.GetEncoding().GetDimension(),
+		position,
+		statusFor(req, position, status),
+	)
 	return err
 }
 
-func prepareSearch(span trace.Span, req *semanticsearchgrpc.SearchRequest, index semanticsearch.Index, encoding semanticsearch.Encoding) (map[string]any, error) {
+func prepareSearch(
+	span trace.Span,
+	req *semanticsearchgrpc.SearchRequest,
+	index vector.Index,
+	encoding vector.Encoding,
+) (map[string]any, error) {
 	if err := validateSearchRequest(req); err != nil {
 		return nil, err
 	}
@@ -77,7 +118,13 @@ func prepareSearch(span trace.Span, req *semanticsearchgrpc.SearchRequest, index
 	return predicates, nil
 }
 
-func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrpc.SearchRequest, index semanticsearch.Index, encoding semanticsearch.Encoding, predicates map[string]any) (status semanticsearchgrpc.SearchStatus, results []semanticsearch.SearchResult, position int64, err error) {
+func (h *QueryHandler) collectSearch(
+	ctx context.Context,
+	req *semanticsearchgrpc.SearchRequest,
+	index vector.Index,
+	encoding vector.Encoding,
+	predicates map[string]any,
+) (status semanticsearchgrpc.SearchStatus, results []vector.SearchResult, position int64, err error) {
 	position, _, err = storePosition(ctx, h.store, index)
 	if err != nil {
 		return semanticsearchgrpc.SearchStatus_SEARCH_STATUS_OK, nil, 0, err
@@ -93,7 +140,15 @@ func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrp
 	if missing {
 		return missingSearchOutcome(index, req, status)
 	}
-	results, err = h.store.Search(ctx, index, encoding, req.GetQueryVector(), int(req.GetTopK()), minScore(req), predicates)
+	results, err = h.store.Search(
+		ctx,
+		index,
+		encoding,
+		req.GetQueryVector(),
+		int(req.GetTopK()),
+		minScore(req),
+		predicates,
+	)
 	if err != nil {
 		return status, nil, 0, err
 	}
@@ -102,34 +157,42 @@ func (h *QueryHandler) collectSearch(ctx context.Context, req *semanticsearchgrp
 		return status, nil, 0, err
 	}
 	if missing {
-		return status, nil, 0, &semanticsearch.IndexNotFoundError{Index: index}
+		return status, nil, 0, &vector.IndexNotFoundError{Index: index}
 	}
 	return status, results, position, nil
 }
 
 func missingSearchOutcome(
-	index semanticsearch.Index, req *semanticsearchgrpc.SearchRequest, status semanticsearchgrpc.SearchStatus,
-) (outStatus semanticsearchgrpc.SearchStatus, results []semanticsearch.SearchResult, position int64, err error) {
+	index vector.Index, req *semanticsearchgrpc.SearchRequest, status semanticsearchgrpc.SearchStatus,
+) (outStatus semanticsearchgrpc.SearchStatus, results []vector.SearchResult, position int64, err error) {
 	if status == semanticsearchgrpc.SearchStatus_SEARCH_STATUS_TIMEOUT || staleOnlyRequest(req) {
-		return status, []semanticsearch.SearchResult{}, 0, nil
+		return status, []vector.SearchResult{}, 0, nil
 	}
-	return status, nil, 0, &semanticsearch.IndexNotFoundError{Index: index}
+	return status, nil, 0, &vector.IndexNotFoundError{Index: index}
 }
 
 func staleOnlyRequest(req *semanticsearchgrpc.SearchRequest) bool {
 	return req.GetUntilVersion() == 0 && req.GetAfterVersion() > 0
 }
 
-func storePosition(ctx context.Context, store semanticsearch.Store, index semanticsearch.Index) (position int64, missing bool, err error) {
+func storePosition(
+	ctx context.Context,
+	store QueryStore,
+	index vector.Index,
+) (position int64, missing bool, err error) {
 	position, err = store.Position(ctx, index)
-	var notFound *semanticsearch.IndexNotFoundError
+	var notFound *vector.IndexNotFoundError
 	if errors.As(err, &notFound) {
 		return 0, true, nil
 	}
 	return position, false, err
 }
 
-func statusFor(req *semanticsearchgrpc.SearchRequest, position int64, status semanticsearchgrpc.SearchStatus) semanticsearchgrpc.SearchStatus {
+func statusFor(
+	req *semanticsearchgrpc.SearchRequest,
+	position int64,
+	status semanticsearchgrpc.SearchStatus,
+) semanticsearchgrpc.SearchStatus {
 	if status == semanticsearchgrpc.SearchStatus_SEARCH_STATUS_OK && req.GetUntilVersion() == 0 &&
 		req.GetAfterVersion() > 0 && position < req.GetAfterVersion() {
 		return semanticsearchgrpc.SearchStatus_SEARCH_STATUS_STALE
@@ -137,24 +200,28 @@ func statusFor(req *semanticsearchgrpc.SearchRequest, position int64, status sem
 	return status
 }
 
-func scopeForMetrics(scope *semanticsearchgrpc.IndexScope) semanticsearch.Index {
+func scopeForMetrics(scope *semanticsearchgrpc.IndexScope) vector.Index {
 	index, err := indexFromScope(scope)
 	if err != nil {
-		return semanticsearch.Index{}
+		return vector.Index{}
 	}
 	return index
 }
 
-func encodingForMetrics(encoding *semanticsearchgrpc.Encoding) semanticsearch.Encoding {
+func encodingForMetrics(encoding *semanticsearchgrpc.Encoding) vector.Encoding {
 	resolved, err := encodingFromWire(encoding)
 	if err != nil {
-		return semanticsearch.Encoding{}
+		return vector.Encoding{}
 	}
 	return resolved
 }
 
-// Version reports the last event committed for the requested index scope.
-func (h *QueryHandler) Version(ctx context.Context, req *semanticsearchgrpc.VersionRequest) (resp *semanticsearchgrpc.VersionResponse, problem error) {
+// Version reports the last event committed for the requested index scope. A missing index reports
+// position zero without an error.
+func (h *QueryHandler) Version(
+	ctx context.Context,
+	req *semanticsearchgrpc.VersionRequest,
+) (resp *semanticsearchgrpc.VersionResponse, problem error) {
 	ctx, span := tracer.Start(ctx, "semanticsearch.query.version")
 	defer span.End()
 
@@ -204,7 +271,12 @@ func minScore(req *semanticsearchgrpc.SearchRequest) float32 {
 	return req.GetMinScore()
 }
 
-func (h *QueryHandler) resolveWait(ctx context.Context, index semanticsearch.Index, req *semanticsearchgrpc.SearchRequest, position int64) (semanticsearchgrpc.SearchStatus, error) {
+func (h *QueryHandler) resolveWait(
+	ctx context.Context,
+	index vector.Index,
+	req *semanticsearchgrpc.SearchRequest,
+	position int64,
+) (semanticsearchgrpc.SearchStatus, error) {
 	target := req.GetUntilVersion()
 	if target <= 0 {
 		return semanticsearchgrpc.SearchStatus_SEARCH_STATUS_OK, nil
@@ -222,7 +294,7 @@ func (h *QueryHandler) resolveWait(ctx context.Context, index semanticsearch.Ind
 	return semanticsearchgrpc.SearchStatus_SEARCH_STATUS_OK, nil
 }
 
-func (h *QueryHandler) wait(ctx context.Context, index semanticsearch.Index, target, timeoutMs int64) (bool, error) {
+func (h *QueryHandler) wait(ctx context.Context, index vector.Index, target, timeoutMs int64) (bool, error) {
 	if timeoutMs == 0 {
 		noWait, cancel := context.WithCancel(ctx)
 		cancel()
@@ -241,7 +313,13 @@ func (h *QueryHandler) wait(ctx context.Context, index semanticsearch.Index, tar
 	return reached, err
 }
 
-func buildSearchResponse(results []semanticsearch.SearchResult, encoder string, dimension uint32, position int64, status semanticsearchgrpc.SearchStatus) (*semanticsearchgrpc.SearchResponse, error) {
+func buildSearchResponse(
+	results []vector.SearchResult,
+	encoder string,
+	dimension uint32,
+	position int64,
+	status semanticsearchgrpc.SearchStatus,
+) (*semanticsearchgrpc.SearchResponse, error) {
 	out := &semanticsearchgrpc.SearchResponse{
 		Results:            make([]*semanticsearchgrpc.SearchResult, 0, len(results)),
 		Encoding:           &semanticsearchgrpc.Encoding{Encoder: encoder, Dimension: dimension},

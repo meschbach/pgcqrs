@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 )
+
+// notifier_registry.go does process-local, index-scoped version notification. It does not persist
+// versions, share state across service instances, or carry consumer names on the wire.
 
 // consumerName derives the deterministic consumer identity shared by clients
 // and services. It is never carried as an RPC field.
-func consumerName(index semanticsearch.Index) string {
+func consumerName(index vector.Index) string {
 	return fmt.Sprintf("semanticsearch-%s.%s.%s", index.Domain, index.Stream, index.Name)
 }
 
@@ -38,16 +41,16 @@ func selectedRegistry(registries []*NotifierRegistry) *NotifierRegistry {
 
 // WaitForVersion blocks until the index reaches target or ctx ends. It returns
 // true when the target has been reached, even if ctx ended at the same time.
-func (r *NotifierRegistry) WaitForVersion(ctx context.Context, index semanticsearch.Index, target int64) (bool, error) {
+func (r *NotifierRegistry) WaitForVersion(ctx context.Context, index vector.Index, target int64) (bool, error) {
 	return r.notifier(index).WaitForVersion(ctx, target)
 }
 
 // Notify records a committed version and wakes waiters targeting that index.
-func (r *NotifierRegistry) Notify(index semanticsearch.Index, version int64) {
+func (r *NotifierRegistry) Notify(index vector.Index, version int64) {
 	r.notifier(index).Notify(version)
 }
 
-func (r *NotifierRegistry) notifier(index semanticsearch.Index) *versionNotifier {
+func (r *NotifierRegistry) notifier(index vector.Index) *versionNotifier {
 	key := consumerName(index)
 	r.mu.RLock()
 	notifier := r.notifiers[key]

@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -61,14 +63,14 @@ func TestClientMetricsAttribution(t *testing.T) {
 	t.Cleanup(func() { otel.SetMeterProvider(previous) })
 
 	index := testIndex("client-metrics")
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
 	recordClientOperation(t.Context(), "probe", index, &encoding, nil)
 	recordClientOperation(t.Context(), "probe", index, &encoding, errors.New("boom"))
 
 	points := collectClientCounter(t, reader, clientCounterName)
 	byOutcome := make(map[string]clientMetricPoint)
 	for _, point := range points {
-		if point.attrs["operation"] != "probe" || point.attrs["consumer"] != ConsumerNameParts(index) {
+		if point.attrs["operation"] != "probe" || point.attrs["consumer"] != vector.ConsumerNameParts(index) {
 			continue
 		}
 		assert.Equal(t, index.Domain, point.attrs["index.domain"])
@@ -94,7 +96,7 @@ func TestClientSpans(t *testing.T) {
 	t.Cleanup(func() { otel.SetTracerProvider(previous) })
 
 	index := testIndex("client-spans")
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
 	ctx, span := startClientSpan(t.Context(), "probe", index, &encoding)
 	finishClientSpan(span, errors.New("probe failed"))
 	span.End()
@@ -122,7 +124,7 @@ func TestClientSpans(t *testing.T) {
 		}
 		attributes[string(kv.Key)] = kv.Value.AsString()
 	}
-	assert.Equal(t, ConsumerNameParts(index), attributes["consumer"])
+	assert.Equal(t, vector.ConsumerNameParts(index), attributes["consumer"])
 	assert.Equal(t, "probe", attributes["operation"])
 	assert.Equal(t, "fnv1a", attributes["encoding"])
 	assert.Equal(t, "3", attributes["dimension"])

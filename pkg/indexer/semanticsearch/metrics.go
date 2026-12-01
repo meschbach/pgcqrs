@@ -1,20 +1,8 @@
 package semanticsearch
 
-import (
-	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/model"
-	"go.opentelemetry.io/otel/attribute"
-)
+import "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 
-const meterName = model.MeterName
+// metrics.go does keep client and store metrics on one meter. It must not create instruments or
+// spans; those live in client_metrics.go and the vector package.
 
-func metricsSet() *model.StoreMetrics {
-	return model.MetricsSet()
-}
-
-func indexAttributes(index Index) []attribute.KeyValue {
-	return model.IndexAttributes(index)
-}
-
-func encodingAttributes(encoding Encoding) []attribute.KeyValue {
-	return model.EncodingAttributes(encoding)
-}
+const meterName = vector.MeterName

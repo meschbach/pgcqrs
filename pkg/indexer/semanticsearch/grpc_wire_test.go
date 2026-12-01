@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
+
 	semanticsearchpb "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,23 +17,23 @@ func TestTranslateError(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	index := testIndex("errors")
-	encoding := Encoding{Encoder: "fnv1a", Dimension: 3}
+	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 3}
 
 	err := translateError(ctx, status.Error(codes.Canceled, "gone"), index, encoding)
 	require.ErrorIs(t, err, context.Canceled)
 	err = translateError(ctx, status.Error(codes.DeadlineExceeded, "late"), index, encoding)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
-	var encodingMissing *EncodingNotFoundError
+	var encodingMissing *vector.EncodingNotFoundError
 	err = translateError(ctx, status.Error(codes.NotFound, "encoding not found"), index, encoding)
 	require.ErrorAs(t, err, &encodingMissing)
-	var indexMissing *IndexNotFoundError
+	var indexMissing *vector.IndexNotFoundError
 	err = translateError(ctx, status.Error(codes.NotFound, "index not found"), index, encoding)
 	require.ErrorAs(t, err, &indexMissing)
-	var unsupported *UnsupportedDimensionError
+	var unsupported *vector.UnsupportedDimensionError
 	err = translateError(ctx, status.Error(codes.InvalidArgument, "unsupported dimension"), index, encoding)
 	require.ErrorAs(t, err, &unsupported)
-	var validation *ValidationError
+	var validation *vector.ValidationError
 	err = translateError(ctx, status.Error(codes.InvalidArgument, "bad input"), index, encoding)
 	require.ErrorAs(t, err, &validation)
 
@@ -50,10 +52,10 @@ func TestWireStatusAndScalarHelpers(t *testing.T) {
 	_, err = wireStatus(semanticsearchpb.SearchStatus(99))
 	require.Error(t, err)
 
-	var validation *ValidationError
-	_, err = wireEncoding(Encoding{Encoder: "fnv1a", Dimension: 0})
+	var validation *vector.ValidationError
+	_, err = wireEncoding(vector.Encoding{Encoder: "fnv1a", Dimension: 0})
 	require.ErrorAs(t, err, &validation)
-	_, err = wireEncoding(Encoding{Encoder: "fnv1a", Dimension: -1})
+	_, err = wireEncoding(vector.Encoding{Encoder: "fnv1a", Dimension: -1})
 	require.ErrorAs(t, err, &validation)
 
 	encoded, err := marshalObject(map[string]any{"tenant": "acme"}, "metadata_json")

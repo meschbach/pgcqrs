@@ -14,6 +14,7 @@ import (
 	"github.com/meschbach/pgcqrs/pkg/indexer"
 	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch"
 	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/fnv1a"
+	"github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/vector"
 	v1 "github.com/meschbach/pgcqrs/pkg/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,13 +37,13 @@ type semIncident struct {
 }
 
 type semFailingStore struct {
-	semanticsearch.Store
+	semanticsearch.VectorStore
 	mu       sync.Mutex
 	failNext int
 	calls    int
 }
 
-func (s *semFailingStore) Apply(ctx context.Context, index semanticsearch.Index, eventID int64, mutations *semanticsearch.Mutations) error {
+func (s *semFailingStore) Apply(ctx context.Context, index vector.Index, eventID int64, mutations *vector.Mutations) error {
 	s.mu.Lock()
 	shouldFail := s.failNext > 0
 	if shouldFail {
@@ -53,7 +54,7 @@ func (s *semFailingStore) Apply(ctx context.Context, index semanticsearch.Index,
 	if shouldFail {
 		return &indexer.RecoverableError{Err: errors.New("semantic-search store unavailable")}
 	}
-	return s.Store.Apply(ctx, index, eventID, mutations)
+	return s.VectorStore.Apply(ctx, index, eventID, mutations)
 }
 
 func (s *semFailingStore) count() int {
@@ -83,12 +84,12 @@ func pinSemanticServiceURL(t *testing.T, value string) {
 	})
 }
 
-func semTestIndex(h *harness, name string) semanticsearch.Index {
-	return semanticsearch.Index{Domain: h.appName, Stream: h.streamName, Name: name}
+func semTestIndex(h *harness, name string) vector.Index {
+	return vector.Index{Domain: h.appName, Stream: h.streamName, Name: name}
 }
 
-func semEncoding() semanticsearch.Encoding {
-	return semanticsearch.Encoding{Encoder: semEncoderName, Dimension: semDimension}
+func semEncoding() vector.Encoding {
+	return vector.Encoding{Encoder: semEncoderName, Dimension: semDimension}
 }
 
 func semEncoder(t *testing.T) *fnv1a.Encoder {
@@ -100,7 +101,7 @@ func semEncoder(t *testing.T) *fnv1a.Encoder {
 
 func semMutations(
 	encoder *fnv1a.Encoder, token string, envelope v1.Envelope, raw json.RawMessage,
-) (*semanticsearch.Mutations, error) {
+) (*vector.Mutations, error) {
 	var event semIncident
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return nil, err
@@ -113,25 +114,25 @@ func semMutations(
 	metadata := map[string]any{
 		"run": token, "event_id": envelope.ID, "tags": event.Tags, "owner": map[string]any{"team": event.Team},
 	}
-	return &semanticsearch.Mutations{
-		Upserts: []semanticsearch.Upsert{
+	return &vector.Mutations{
+		Upserts: []vector.Upsert{
 			{Key: event.ID, Encoding: encoding, Vector: encoder.Encode(event.Text), Text: event.Text, Metadata: metadata},
 			{Key: event.ID + "/detail", Encoding: encoding, Vector: encoder.Encode(detail), Text: detail, Metadata: metadata},
 		},
-		Deletes: []semanticsearch.Delete{{Key: "stale/" + event.ID, Encoding: encoding}},
+		Deletes: []vector.Delete{{Key: "stale/" + event.ID, Encoding: encoding}},
 	}, nil
 }
 
 func semProjector(t *testing.T, token string) semanticsearch.EventHandler {
 	t.Helper()
 	encoder := semEncoder(t)
-	return func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*semanticsearch.Mutations, error) {
+	return func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 		return semMutations(encoder, token, envelope, raw)
 	}
 }
 
 func semCountingHandler(handler semanticsearch.EventHandler, calls *atomic.Int64) semanticsearch.EventHandler {
-	return func(ctx context.Context, envelope v1.Envelope, raw json.RawMessage) (*semanticsearch.Mutations, error) {
+	return func(ctx context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
 		calls.Add(1)
 		return handler(ctx, envelope, raw)
 	}
@@ -173,7 +174,7 @@ func semLastID(submissions []*v1.Submitted) int64 {
 func semVersion(ctx context.Context, t *testing.T, query semanticsearch.QueryClient) int64 {
 	t.Helper()
 	version, err := query.Version(ctx)
-	var missing *semanticsearch.IndexNotFoundError
+	var missing *vector.IndexNotFoundError
 	if errors.As(err, &missing) {
 		return 0
 	}
@@ -261,12 +262,12 @@ func semAssertStatusesAndErrors(
 	require.NoError(t, err)
 	assert.Equal(t, semanticsearch.StatusTimeout, timeout.Status)
 
-	var missing *semanticsearch.EncodingNotFoundError
-	_, err = query.Search(ctx, semanticsearch.Encoding{Encoder: "systest-absent", Dimension: semDimension}, queryVector)
+	var missing *vector.EncodingNotFoundError
+	_, err = query.Search(ctx, vector.Encoding{Encoder: "systest-absent", Dimension: semDimension}, queryVector)
 	require.ErrorAs(t, err, &missing)
 
 	if remote {
-		var validation *semanticsearch.ValidationError
+		var validation *vector.ValidationError
 		_, err = query.Search(ctx, semEncoding(), queryVector, semanticsearch.Predicates(map[string]any{"bad": func() {}}))
 		require.ErrorAs(t, err, &validation)
 	} else {
@@ -314,8 +315,8 @@ func semAssertReplayAndInvalidApply(
 	assert.Len(t, after.Results, len(before.Results), "deterministic replay converges under last-write-wins")
 	assert.Equal(t, eventID, semVersion(ctx, t, query))
 
-	var validation *semanticsearch.ValidationError
-	err = worker.Apply(ctx, eventID+100, &semanticsearch.Mutations{Upserts: []semanticsearch.Upsert{
+	var validation *vector.ValidationError
+	err = worker.Apply(ctx, eventID+100, &vector.Mutations{Upserts: []vector.Upsert{
 		{Key: "zero", Encoding: semEncoding(), Vector: make([]float32, semDimension)},
 	}})
 	require.ErrorAs(t, err, &validation)
@@ -327,7 +328,7 @@ func semProbeRemote(ctx context.Context, t *testing.T, query semanticsearch.Quer
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	_, err := query.Version(probeCtx)
-	var missing *semanticsearch.IndexNotFoundError
+	var missing *vector.IndexNotFoundError
 	if err != nil && !errors.As(err, &missing) {
 		t.Skipf("semantic-search service is unavailable: %v", err)
 	}
@@ -374,12 +375,12 @@ func TestSemanticSearchMemoryFlow(t *testing.T) {
 	h := setupHarnessT(t)
 	ctx := h.ctx
 	index := semTestIndex(h, "memory-flow")
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	query, err := semanticsearch.WithQuery(ctx, h.system, index, semanticsearch.WithMemory(store))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, query.Close()) })
 
-	var missingIndex *semanticsearch.IndexNotFoundError
+	var missingIndex *vector.IndexNotFoundError
 	_, err = query.Search(ctx, semEncoding(), semEncoder(t).Encode("alpha incident"))
 	require.ErrorAs(t, err, &missingIndex, "the first upsert creates the encoding scope")
 
@@ -418,7 +419,7 @@ func TestSemanticSearchRecoverableRedelivery(t *testing.T) {
 	h := setupHarnessT(t)
 	ctx := h.ctx
 	index := semTestIndex(h, "recoverable")
-	store := &semFailingStore{Store: semanticsearch.NewMemoryStore(), failNext: 1}
+	store := &semFailingStore{VectorStore: vector.NewMemoryStore(), failNext: 1}
 	query, err := semanticsearch.WithQuery(ctx, h.system, index, semanticsearch.WithMemory(store))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, query.Close()) })
@@ -452,7 +453,7 @@ func TestSemanticSearchStandbyHandoff(t *testing.T) {
 	h := setupHarnessT(t)
 	ctx := h.ctx
 	index := semTestIndex(h, "standby")
-	store := semanticsearch.NewMemoryStore()
+	store := vector.NewMemoryStore()
 	query, err := semanticsearch.WithQuery(ctx, h.system, index, semanticsearch.WithMemory(store))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, query.Close()) })
@@ -467,7 +468,7 @@ func TestSemanticSearchStandbyHandoff(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, active.Close()) })
 	require.NoError(t, active.WaitForState(ctx, indexer.PumpStateWatching))
 
-	consumer := semanticsearch.ConsumerNameParts(index)
+	consumer := vector.ConsumerNameParts(index)
 	lock, found, err := h.system.Transport.GetLock(ctx, index.Domain, index.Stream, consumer)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -568,5 +569,5 @@ func TestSemanticSearchHTTPQueryOverride(t *testing.T) {
 	require.NotEmpty(t, results.Results)
 	assert.Contains(t, results.Results[0].Key, "http")
 	assert.Equal(t, fmt.Sprintf("semanticsearch-%s.%s.http-query", index.Domain, index.Stream),
-		semanticsearch.ConsumerNameParts(index))
+		vector.ConsumerNameParts(index))
 }

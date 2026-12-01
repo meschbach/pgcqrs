@@ -1,11 +1,13 @@
-// Package model provides shared semantic-search domain types and helpers.
-package model
+package vector
 
 import (
 	"encoding/json"
 	"fmt"
 	"math"
 )
+
+// encoding.go validates encodings and prepares vectors for storage. It does not own SQL or schema
+// migration.
 
 // PhysicalDimensions are the fixed vector widths provided by the schema.
 var PhysicalDimensions = [...]int{384, 768, 1024, 2560, 4096}
@@ -81,8 +83,8 @@ func PhysicalTable(dimension int) (string, error) {
 	return fmt.Sprintf("%d", physical), nil
 }
 
-// VectorJSON renders a padded vector for the vector column parameter.
-func VectorJSON(vector []float32) (string, error) {
+// MarshalVector renders a padded vector for the vector column parameter.
+func MarshalVector(vector []float32) (string, error) {
 	encoded, err := json.Marshal(vector)
 	if err != nil {
 		return "", fmt.Errorf("marshal vector: %w", err)

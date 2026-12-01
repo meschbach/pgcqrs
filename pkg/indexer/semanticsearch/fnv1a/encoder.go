@@ -6,15 +6,16 @@ import (
 	"strings"
 )
 
+// encoder.go does the FNV-1a feature-hashing encoder. It must not own embedding models,
+// normalization beyond lowercasing, or store/table dimension limits.
+
 const (
 	fnvOffset32 uint32 = 2166136261
 	fnvPrime32  uint32 = 16777619
 )
 
-// Encoder produces L2-normalized term-frequency vectors using FNV-1a 32-bit
-// feature hashing. It is safe for concurrent use. See the package docs for
-// pitfalls: collisions, no IDF/stemming/synonyms/context, repeated-word
-// dominance, and lexical-only similarity.
+// Encoder produces deterministic L2-normalized term-frequency vectors from text. It is safe for
+// concurrent use; see the package documentation for the lexical-only limitations.
 type Encoder struct {
 	dimension int
 }
@@ -33,11 +34,10 @@ func (e *Encoder) Dimension() int {
 	return e.dimension
 }
 
-// Encode lowercases text, splits it on whitespace, hashes each token with
-// FNV-1a 32-bit, increments the term-frequency bucket at hash % Dimension, and
-// L2-normalizes the result. Empty or whitespace-only text returns a zero
-// vector. The service rejects zero write and query vectors, so callers must
-// avoid submitting that vector.
+// Encode returns a deterministic normalized vector for text. Text is lowercased and split on
+// whitespace, and encoding depends only on the encoder's dimension. Empty or whitespace-only text
+// returns a zero vector; the service rejects zero write and query vectors, so callers must avoid
+// submitting that vector.
 func (e *Encoder) Encode(text string) []float32 {
 	vector := make([]float32, e.dimension)
 	for token := range strings.FieldsSeq(strings.ToLower(text)) {

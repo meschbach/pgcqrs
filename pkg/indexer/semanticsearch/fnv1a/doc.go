@@ -7,8 +7,8 @@
 // # Mental Model
 //
 // [Encoder] hashes lowercased whitespace tokens with FNV-1a 32-bit feature hashing into
-// term-frequency buckets and L2-normalizes the result. [NewEncoder] sets the vector dimension,
-// [Encoder.Encode] produces a vector, and [Encoder.Dimension] reports its length.
+// term-frequency buckets and L2-normalizes the result. [NewEncoder] sets the vector dimension and
+// [Encoder.Encode] produces a vector of that length.
 //
 // # Contracts
 //

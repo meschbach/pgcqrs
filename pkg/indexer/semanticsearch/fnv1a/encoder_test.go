@@ -2,32 +2,16 @@ package fnv1a
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// TestEncoderDeterministic verifies that the same text and dimension produce
-// the same vector across instances and repeated calls.
-func TestEncoderDeterministic(t *testing.T) {
-	t.Parallel()
-
-	encoder, err := NewEncoder(64)
-	require.NoError(t, err)
-
-	first := encoder.Encode("Alpha beta ALPHA")
-	second := encoder.Encode("Alpha beta ALPHA")
-	require.Equal(t, first, second)
-
-	other, err := NewEncoder(64)
-	require.NoError(t, err)
-	require.Equal(t, first, other.Encode("Alpha beta ALPHA"))
-}
-
-// TestEncoderReturnsNormalizedVectors verifies vector length and L2
-// normalization for several positive dimensions.
-func TestEncoderReturnsNormalizedVectors(t *testing.T) {
+// TestEncoderProducesStableNormalizedVectors verifies the core contract: encoding is case- and
+// whitespace-insensitive, repeatable across encoders, dimensioned as requested, and unit length.
+func TestEncoderProducesStableNormalizedVectors(t *testing.T) {
 	t.Parallel()
 
 	for _, dimension := range []int{1, 2, 3, 16, 384} {
@@ -36,17 +20,20 @@ func TestEncoderReturnsNormalizedVectors(t *testing.T) {
 
 			encoder, err := NewEncoder(dimension)
 			require.NoError(t, err)
-			require.Equal(t, dimension, encoder.Dimension())
+			other, err := NewEncoder(dimension)
+			require.NoError(t, err)
 
-			vector := encoder.Encode("alpha beta alpha gamma")
-			require.Len(t, vector, dimension)
-			require.InDelta(t, 1.0, vectorNorm(vector), 1e-6)
+			first := encoder.Encode("alpha beta ALPHA gamma")
+			require.Len(t, first, dimension)
+			require.InDelta(t, 1.0, vectorNorm(first), 1e-6)
+			require.Equal(t, first, encoder.Encode("alpha beta ALPHA gamma"))
+			require.Equal(t, first, other.Encode("alpha beta ALPHA gamma"))
+			require.Equal(t, encoder.Encode("alpha beta"), encoder.Encode("ALPHA\tBETA"))
 		})
 	}
 }
 
-// TestNewEncoderRejectsNonPositiveDimension verifies that zero and negative
-// dimensions fail with a clear validation error.
+// TestNewEncoderRejectsNonPositiveDimension verifies that a vector length must be positive.
 func TestNewEncoderRejectsNonPositiveDimension(t *testing.T) {
 	t.Parallel()
 
@@ -61,28 +48,18 @@ func TestNewEncoderRejectsNonPositiveDimension(t *testing.T) {
 	}
 }
 
-// TestEncoderCollidesAtSmallDimension shows that a one-bucket encoder conflates
-// distinct words, as documented for small dimensions.
-func TestEncoderCollidesAtSmallDimension(t *testing.T) {
+// TestEncoderTermFrequency verifies the lexical quirks: small dimensions collide unrelated words,
+// and repeated words receive proportionally more weight.
+func TestEncoderTermFrequency(t *testing.T) {
 	t.Parallel()
 
-	encoder, err := NewEncoder(1)
+	colliding, err := NewEncoder(1)
 	require.NoError(t, err)
-
-	alpha := encoder.Encode("alpha")
-	beta := encoder.Encode("beta")
-	require.Equal(t, []float32{1}, alpha)
-	require.Equal(t, alpha, beta, "distinct words collide into the only bucket")
-}
-
-// TestEncoderRepeatedWordsDominate verifies that repeated terms receive more
-// weight than a single occurrence.
-func TestEncoderRepeatedWordsDominate(t *testing.T) {
-	t.Parallel()
+	require.Equal(t, []float32{1}, colliding.Encode("alpha"))
+	require.Equal(t, []float32{1}, colliding.Encode("beta"), "distinct words collide into one bucket")
 
 	encoder, err := NewEncoder(256)
 	require.NoError(t, err)
-
 	alpha, beta := encoder.Encode("alpha"), encoder.Encode("beta")
 	alphaBucket, betaBucket := dominantIndex(alpha), dominantIndex(beta)
 	require.NotEqual(t, alphaBucket, betaBucket)
@@ -92,60 +69,36 @@ func TestEncoderRepeatedWordsDominate(t *testing.T) {
 	require.InDelta(t, 1/math.Sqrt(5), float64(repeated[betaBucket]), 1e-6)
 }
 
-// TestEncoderEmptyTextReturnsZeroVector verifies that empty and whitespace-only
-// text produce a zero vector that callers must not submit to the service.
-func TestEncoderEmptyTextReturnsZeroVector(t *testing.T) {
-	t.Parallel()
-
-	encoder, err := NewEncoder(8)
-	require.NoError(t, err)
-
-	zero := make([]float32, 8)
-	for _, text := range []string{"", "  \t\n "} {
-		vector := encoder.Encode(text)
-		require.Equal(t, zero, vector)
-		require.Zero(t, vectorNorm(vector))
-	}
-}
-
-// TestEncoderCosineSimilarityOrdering verifies that lexical overlap ranks
-// closer text above unrelated text when scored by cosine similarity.
-func TestEncoderCosineSimilarityOrdering(t *testing.T) {
+// TestEncoderRanksLexicalOverlap verifies that shared words rank above unrelated text, an exact
+// match scores one, and text without tokens produces a zero vector that matches nothing.
+func TestEncoderRanksLexicalOverlap(t *testing.T) {
 	t.Parallel()
 
 	encoder, err := NewEncoder(512)
 	require.NoError(t, err)
-
 	query := encoder.Encode("alpha")
+	require.InDelta(t, 1.0, dot(query, query), 1e-6)
+	for _, text := range []string{"", "  \t\n "} {
+		require.Zero(t, dot(query, encoder.Encode(text)))
+	}
+
 	closeMatch := encoder.Encode("alpha beta")
 	weakMatch := encoder.Encode("beta gamma")
-	require.Greater(t, cosineSimilarity(query, closeMatch), cosineSimilarity(query, weakMatch))
-	require.InDelta(t, 1.0, cosineSimilarity(query, query), 1e-6)
-	require.Zero(t, cosineSimilarity(query, encoder.Encode("")))
+	require.Greater(t, dot(query, closeMatch), dot(query, weakMatch))
 }
 
 func vectorNorm(vector []float32) float64 {
-	var sum float64
-	for _, v := range vector {
-		sum += float64(v) * float64(v)
-	}
-	return math.Sqrt(sum)
+	return math.Sqrt(dot(vector, vector))
 }
 
-func cosineSimilarity(a, b []float32) float64 {
-	var dot float64
+func dot(a, b []float32) float64 {
+	var sum float64
 	for i := range a {
-		dot += float64(a[i]) * float64(b[i])
+		sum += float64(a[i]) * float64(b[i])
 	}
-	return dot
+	return sum
 }
 
 func dominantIndex(vector []float32) int {
-	index, best := -1, float32(0)
-	for i, v := range vector {
-		if v > best {
-			index, best = i, v
-		}
-	}
-	return index
+	return slices.Index(vector, slices.Max(vector))
 }

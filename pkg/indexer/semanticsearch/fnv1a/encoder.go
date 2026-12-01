@@ -29,11 +29,6 @@ func NewEncoder(dimension int) (*Encoder, error) {
 	return &Encoder{dimension: dimension}, nil
 }
 
-// Dimension reports the vector length produced by Encode.
-func (e *Encoder) Dimension() int {
-	return e.dimension
-}
-
 // Encode returns a deterministic normalized vector for text. Text is lowercased and split on
 // whitespace, and encoding depends only on the encoder's dimension. Empty or whitespace-only text
 // returns a zero vector; the service rejects zero write and query vectors, so callers must avoid

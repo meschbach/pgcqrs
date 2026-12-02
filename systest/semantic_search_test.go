@@ -345,8 +345,7 @@ func semRunRemoteFlow(t *testing.T, h *harness, name string, override bool) {
 
 	var calls atomic.Int64
 	worker, err := semanticsearch.WithWorker(ctx, h.system, index,
-		semanticsearch.WithKinds(semKind),
-		semanticsearch.WithHandler(semCountingHandler(semProjector(t, h.streamName), &calls)))
+		semanticsearch.OnRawKind(semKind, semCountingHandler(semProjector(t, h.streamName), &calls)))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	require.NoError(t, worker.WaitForState(ctx, indexer.PumpStateWatching))
@@ -386,9 +385,8 @@ func TestSemanticSearchMemoryFlow(t *testing.T) {
 
 	var calls atomic.Int64
 	worker, err := semanticsearch.WithWorker(ctx, h.system, index,
-		semanticsearch.WithKinds(semKind),
-		semanticsearch.WithMemory(store),
-		semanticsearch.WithHandler(semCountingHandler(semProjector(t, h.streamName), &calls)))
+		semanticsearch.OnRawKind(semKind, semCountingHandler(semProjector(t, h.streamName), &calls)),
+		semanticsearch.WithMemory(store))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	require.NoError(t, worker.WaitForState(ctx, indexer.PumpStateWatching))
@@ -426,9 +424,8 @@ func TestSemanticSearchRecoverableRedelivery(t *testing.T) {
 
 	var calls atomic.Int64
 	worker, err := semanticsearch.WithWorker(ctx, h.system, index,
-		semanticsearch.WithKinds(semKind),
-		semanticsearch.WithMemory(store),
-		semanticsearch.WithHandler(semCountingHandler(semProjector(t, h.streamName), &calls)))
+		semanticsearch.OnRawKind(semKind, semCountingHandler(semProjector(t, h.streamName), &calls)),
+		semanticsearch.WithMemory(store))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	require.NoError(t, worker.WaitForState(ctx, indexer.PumpStateWatching))
@@ -460,10 +457,9 @@ func TestSemanticSearchStandbyHandoff(t *testing.T) {
 
 	var activeCalls, standbyCalls atomic.Int64
 	active, err := semanticsearch.WithWorker(ctx, h.system, index,
-		semanticsearch.WithKinds(semKind),
+		semanticsearch.OnRawKind(semKind, semCountingHandler(semProjector(t, h.streamName), &activeCalls)),
 		semanticsearch.WithMemory(store),
-		semanticsearch.WithHolder("active-holder"),
-		semanticsearch.WithHandler(semCountingHandler(semProjector(t, h.streamName), &activeCalls)))
+		semanticsearch.WithHolder("active-holder"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, active.Close()) })
 	require.NoError(t, active.WaitForState(ctx, indexer.PumpStateWatching))
@@ -480,10 +476,9 @@ func TestSemanticSearchStandbyHandoff(t *testing.T) {
 	contended := semSubmit(ctx, t, h, "contended")
 	semAwaitVersion(ctx, t, query, contended[0].ID)
 	standby, err := semanticsearch.WithWorker(ctx, h.system, index,
-		semanticsearch.WithKinds(semKind),
+		semanticsearch.OnRawKind(semKind, semCountingHandler(semProjector(t, h.streamName), &standbyCalls)),
 		semanticsearch.WithMemory(store),
-		semanticsearch.WithHolder("standby-holder"),
-		semanticsearch.WithHandler(semCountingHandler(semProjector(t, h.streamName), &standbyCalls)))
+		semanticsearch.WithHolder("standby-holder"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, standby.Close()) })
 
@@ -539,7 +534,8 @@ func TestSemanticSearchHTTPQueryOverride(t *testing.T) {
 	ctx := h.ctx
 	index := semTestIndex(h, "http-query")
 
-	_, err := semanticsearch.WithWorker(ctx, h.system, index, semanticsearch.WithKinds(semKind))
+	noop := func(context.Context, v1.Envelope, json.RawMessage) (*vector.Mutations, error) { return nil, nil }
+	_, err := semanticsearch.WithWorker(ctx, h.system, index, semanticsearch.OnRawKind(semKind, noop))
 	require.ErrorContains(t, err, "consumer locks require memory or gRPC")
 
 	memorySystem := v1.NewSystem(v1.NewMemoryTransport())
@@ -552,8 +548,7 @@ func TestSemanticSearchHTTPQueryOverride(t *testing.T) {
 	semProbeRemote(ctx, t, query)
 
 	worker, err := semanticsearch.WithWorker(ctx, memorySystem, index,
-		semanticsearch.WithKinds(semKind),
-		semanticsearch.WithHandler(semProjector(t, h.streamName)))
+		semanticsearch.OnRawKind(semKind, semProjector(t, h.streamName)))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	require.NoError(t, worker.WaitForState(ctx, indexer.PumpStateWatching))

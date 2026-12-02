@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"sync/atomic"
 	"time"
 
@@ -20,10 +19,11 @@ import (
 // worker.go does the BYO worker: kind registration, pump construction, callback dispatch, and
 // client lifecycle. It must not implement vector storage or wire encoding.
 
-// EventHandler is the BYO projection callback. It receives one declared-kind
-// event at a time and returns the mutations to apply; nil or empty mutations
-// mean Skip. Errors implementing indexer.HandlerError keep pump recovery
-// semantics, so a recoverable error re-delivers the event after lock reacquisition.
+// EventHandler is the raw BYO projection callback used by OnRawKind. Prefer OnKind, which decodes
+// the payload into a typed event before calling the handler. EventHandler receives one
+// declared-kind event at a time and returns the mutations to apply; nil or empty mutations mean
+// Skip. Errors implementing indexer.HandlerError keep pump recovery semantics, so a recoverable
+// error re-delivers the event after lock reacquisition.
 type EventHandler func(ctx context.Context, envelope v1.Envelope, rawJSON json.RawMessage) (*vector.Mutations, error)
 
 type applyOutcome struct {
@@ -49,19 +49,19 @@ type pumpHandle interface {
 }
 
 type workerClient struct {
-	index   vector.Index
-	backend backend
-	handler EventHandler
-	pump    pumpHandle
-	cancel  context.CancelFunc
-	lastErr atomic.Value
-	errChan chan error
+	index    vector.Index
+	backend  backend
+	handlers map[string]EventHandler
+	pump     pumpHandle
+	cancel   context.CancelFunc
+	lastErr  atomic.Value
+	errChan  chan error
 }
 
-// WithWorker creates a BYO worker for one index. It declares event kinds,
-// resolves semantic-search store connectivity, and starts the pump against the
-// pgcqrs consumer lock. Holder labels are observability-only; the consumer is
-// always vector.ConsumerNameParts(index).
+// WithWorker creates a BYO worker for one index. Each OnKind or OnRawKind registration declares an
+// event kind and its callback. It resolves semantic-search store connectivity and starts the pump
+// against the pgcqrs consumer lock. Holder labels are observability-only; the consumer is always
+// vector.ConsumerNameParts(index).
 func WithWorker(ctx context.Context, sys *v1.System, index vector.Index, opts ...WorkerOption) (WorkerClient, error) {
 	cfg := workerConfig{holder: vector.ConsumerNameParts(index), ttl: v1.DefaultLockTTL}
 	for _, opt := range opts {
@@ -69,8 +69,9 @@ func WithWorker(ctx context.Context, sys *v1.System, index vector.Index, opts ..
 			opt.applyWorker(&cfg)
 		}
 	}
-	if len(cfg.kinds) == 0 {
-		return nil, &vector.ValidationError{Message: "worker requires at least one declared kind"}
+	registrations, err := cfg.validated()
+	if err != nil {
+		return nil, err
 	}
 
 	backend, err := resolveBackend(sys, cfg.store)
@@ -87,23 +88,17 @@ func WithWorker(ctx context.Context, sys *v1.System, index vector.Index, opts ..
 	}
 
 	client := &workerClient{
-		index:   index,
-		backend: backend,
-		handler: cfg.handler,
-		errChan: make(chan error, 1),
+		index:    index,
+		backend:  backend,
+		handlers: registrations.handlers,
+		errChan:  make(chan error, 1),
 	}
-	workerIndex := &workerIndexer{stream: stream, kinds: orderedKinds(cfg.kinds), handle: client.handle}
+	workerIndex := &workerIndexer{stream: stream, kinds: registrations.kinds, handle: client.handle}
 	pumpCtx, cancel := context.WithCancel(ctx)
 	client.cancel = cancel
 	client.pump = factory(workerIndex)
 	go client.run(pumpCtx)
 	return client, nil
-}
-
-func orderedKinds(kinds []string) []string {
-	ordered := append([]string(nil), kinds...)
-	sort.Strings(ordered)
-	return ordered
 }
 
 // workerIndexer registers one query2.OnKind handler per declared kind. It has
@@ -159,10 +154,11 @@ func buildPumpFactory(
 func (c *workerClient) handle(ctx context.Context, envelope v1.Envelope, rawJSON json.RawMessage) error {
 	ctx, span := startClientSpan(ctx, "callback", c.index, nil)
 	defer span.End()
-	if c.handler == nil {
-		return c.finishCallback(ctx, span, c.Skip(ctx, envelope.ID, "no handler configured"))
+	handler := c.handlers[envelope.Kind]
+	if handler == nil {
+		return c.finishCallback(ctx, span, c.Skip(ctx, envelope.ID, "no handler for kind"))
 	}
-	mutations, err := c.handler(ctx, envelope, rawJSON)
+	mutations, err := handler(ctx, envelope, rawJSON)
 	if err != nil {
 		return c.finishCallback(ctx, span, err)
 	}

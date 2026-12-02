@@ -8,7 +8,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -28,50 +27,72 @@ const (
 	encoderDimension = 384
 )
 
-type incident struct {
+type incidentCreated struct {
 	ID      string `json:"id"`
 	Summary string `json:"summary"`
-	Detail  string `json:"detail"`
 }
 
-func projectIncident(encoder *fnv1a.Encoder, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
-	var event incident
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return nil, err
+type incidentUpdated struct {
+	ID     string `json:"id"`
+	Detail string `json:"detail"`
+}
+
+type incidentResolved struct {
+	ID string `json:"id"`
+}
+
+// incidentProjector projects incident events into the semantic-search index.
+type incidentProjector struct {
+	encoder *fnv1a.Encoder
+}
+
+// created indexes the searchable summary of a new incident.
+func (p incidentProjector) created(
+	_ context.Context, _ v1.Envelope, event *incidentCreated,
+) (*vector.Mutations, error) {
+	if event.ID == "" || event.Summary == "" {
+		return nil, nil
 	}
+	return &vector.Mutations{Upserts: []vector.Upsert{
+		p.upsert(event.ID, event.ID, event.Summary),
+	}}, nil
+}
+
+// updated indexes the detail attached by an update.
+func (p incidentProjector) updated(
+	_ context.Context, _ v1.Envelope, event *incidentUpdated,
+) (*vector.Mutations, error) {
+	detail := strings.TrimSpace(event.Detail)
+	if event.ID == "" || detail == "" {
+		return nil, nil
+	}
+	return &vector.Mutations{Upserts: []vector.Upsert{
+		p.upsert(event.ID+"/detail", event.ID, detail),
+	}}, nil
+}
+
+// resolved deletes the summary and detail vectors for a resolved incident.
+func (p incidentProjector) resolved(
+	_ context.Context, _ v1.Envelope, event *incidentResolved,
+) (*vector.Mutations, error) {
 	if event.ID == "" {
 		return nil, nil
 	}
 	encoding := vector.Encoding{Encoder: encoderName, Dimension: encoderDimension}
-	if envelope.Kind == "IncidentResolved" {
-		return &vector.Mutations{Deletes: []vector.Delete{
-			{Key: event.ID, Encoding: encoding},
-			{Key: event.ID + "/detail", Encoding: encoding},
-		}}, nil
+	return &vector.Mutations{Deletes: []vector.Delete{
+		{Key: event.ID, Encoding: encoding},
+		{Key: event.ID + "/detail", Encoding: encoding},
+	}}, nil
+}
+
+func (p incidentProjector) upsert(key, id, text string) vector.Upsert {
+	return vector.Upsert{
+		Key:      key,
+		Encoding: vector.Encoding{Encoder: encoderName, Dimension: encoderDimension},
+		Vector:   p.encoder.Encode(text),
+		Text:     text,
+		Metadata: map[string]any{"kind": "incident", "id": id},
 	}
-	if event.Summary == "" {
-		return nil, nil
-	}
-	detail := strings.TrimSpace(event.Summary + " " + event.Detail)
-	return &vector.Mutations{
-		Upserts: []vector.Upsert{
-			{
-				Key:      event.ID,
-				Encoding: encoding,
-				Vector:   encoder.Encode(event.Summary),
-				Text:     event.Summary,
-				Metadata: map[string]any{"kind": "incident", "id": event.ID},
-			},
-			{
-				Key:      event.ID + "/detail",
-				Encoding: encoding,
-				Vector:   encoder.Encode(detail),
-				Text:     detail,
-				Metadata: map[string]any{"kind": "incident", "id": event.ID},
-			},
-		},
-		Deletes: []vector.Delete{{Key: "stale/" + event.ID, Encoding: encoding}},
-	}, nil
 }
 
 func main() {
@@ -90,15 +111,12 @@ func main() {
 		panic(err)
 	}
 	index := vector.Index{Domain: app, Stream: stream, Name: indexName}
-	workerOpts := []semanticsearch.WorkerOption{
-		semanticsearch.WithKinds("IncidentCreated", "IncidentUpdated", "IncidentResolved"),
-		semanticsearch.WithHandler(func(_ context.Context, envelope v1.Envelope, raw json.RawMessage) (*vector.Mutations, error) {
-			return projectIncident(encoder, envelope, raw)
-		}),
-	}
-	var queryOpts []semanticsearch.QueryOption
-
-	worker, err := semanticsearch.WithWorker(ctx, sys, index, workerOpts...)
+	projector := incidentProjector{encoder: encoder}
+	worker, err := semanticsearch.WithWorker(ctx, sys, index,
+		semanticsearch.OnKind("IncidentCreated", projector.created),
+		semanticsearch.OnKind("IncidentUpdated", projector.updated),
+		semanticsearch.OnKind("IncidentResolved", projector.resolved),
+	)
 	if err != nil {
 		panic(err)
 	}
@@ -106,7 +124,7 @@ func main() {
 	if err := worker.WaitForState(ctx, indexer.PumpStateWatching); err != nil {
 		panic(err)
 	}
-	query, err := semanticsearch.WithQuery(ctx, sys, index, queryOpts...)
+	query, err := semanticsearch.WithQuery(ctx, sys, index)
 	if err != nil {
 		panic(err)
 	}
@@ -117,10 +135,16 @@ func main() {
 		panic(err)
 	}
 	submissions := []*v1.Submitted{
-		s.MustSubmit(ctx, "IncidentCreated", incident{ID: "inc-1", Summary: "authentication failure on login", Detail: "token validation rejects valid credentials"}),
-		s.MustSubmit(ctx, "IncidentCreated", incident{ID: "inc-2", Summary: "database connection pool exhausted", Detail: "queries queue and time out"}),
-		s.MustSubmit(ctx, "IncidentUpdated", incident{ID: "inc-1", Summary: "authentication failure after password reset", Detail: "login retries fail"}),
-		s.MustSubmit(ctx, "IncidentResolved", incident{ID: "inc-2"}),
+		s.MustSubmit(ctx, "IncidentCreated", incidentCreated{
+			ID: "inc-1", Summary: "authentication failure on login",
+		}),
+		s.MustSubmit(ctx, "IncidentCreated", incidentCreated{
+			ID: "inc-2", Summary: "database connection pool exhausted",
+		}),
+		s.MustSubmit(ctx, "IncidentUpdated", incidentUpdated{
+			ID: "inc-1", Detail: "login failure after password reset",
+		}),
+		s.MustSubmit(ctx, "IncidentResolved", incidentResolved{ID: "inc-2"}),
 	}
 	var lastEvent int64
 	for _, submission := range submissions {

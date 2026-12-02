@@ -318,7 +318,7 @@ examples/semantic-search (replacement)
 - delete legacy plugin-only files: encoder.go, plugin.go, search.go, store.go
 - config: operator service config supplies semantic-search block (enabled/url); example app reads only service URLs; memory mode is auto-configured by the system
 - setup: resolve clients via semanticsearch.WithWorker/WithQuery(...) over v1.System.SemanticSearch()
-- worker: declare kinds with WithKinds("..."), run a view-style pump, and for each
+- worker: declare typed kinds with OnKind("...", handler), run a view-style pump, and for each
           task extract text, embed via fnv1a.NewEncoder(d).Encode(text), and return
           Upsert/Delete/Skip through ApplyMutations before the pump advances
 - query: Search(query_vector, UntilIndexed(eventID, timeout)) + print results, status, last_indexed_event_id

@@ -16,8 +16,9 @@ details. For application code, start with `pkg/indexer/semanticsearch/doc.go` an
   cosine-ranked results with a status (`OK`, `Stale`, `Timeout`).
 - There is no service-owned pump, consumer lock, worker lease, task stream, holder/lock ID, or
   consumer-name field on the wire in v1. Workers declare event kinds to `semanticsearch.WithWorker`,
-  which registers one `OnKind` per kind, runs the pump over the PGCQRS memory/gRPC transport, and
-  calls `ApplyMutations` from the handler. `semanticsearch.WithQuery` issues search/version calls only.
+  which registers one `OnKind` (typed payload) or `OnRawKind` (raw JSON) per kind, runs the pump over
+  the PGCQRS memory/gRPC transport, and calls `ApplyMutations` from the handler.
+  `semanticsearch.WithQuery` issues search/version calls only.
 - Both client and service derive the consumer name as `semanticsearch-<domain>.<stream>.<index>`.
   It is not a wire field. `WithHolder` is an observability label only: it does not change the
   consumer, lock partition, or stored position. Declared interest is bound to that index identity;

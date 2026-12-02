@@ -1,6 +1,8 @@
 package semanticsearch
 
 import (
+	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 
@@ -101,7 +103,8 @@ func TestWithQueryMemoryClientsShareSystemStore(t *testing.T) {
 	vec[0] = 1
 	encoding := vector.Encoding{Encoder: "fnv1a", Dimension: 384}
 
-	worker, err := WithWorker(t.Context(), sys, index, WithKinds("watched"))
+	worker, err := WithWorker(t.Context(), sys, index, OnRawKind("watched",
+		func(context.Context, v1.Envelope, json.RawMessage) (*vector.Mutations, error) { return nil, nil }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	require.NoError(t, worker.Apply(t.Context(), 1, &vector.Mutations{

@@ -45,6 +45,82 @@ notifier, and never owns that store. Both clients own validation, spans/metrics,
 the seam is intentionally not public API. These are implementation notes, not operator choices:
 topology is still selected by the URLs and config described below.
 
+## Protocol and sequence
+
+The indexer host is the bridge between two independent services. PGCQRS core owns the stream, the
+consumer lock, and the resume position. The semantic-search service owns vectors, search, and the
+vector-store position. The host is the only process that talks to both.
+
+### Write path (worker)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Producer
+    participant C as PGCQRS core
+    participant W as Worker host
+    participant S as Search service
+    participant V as Vector store
+
+    P->>C: Submit event
+    W->>C: WaitForLock(domain, stream, consumer, ttl)
+    C-->>W: LockGranted(position, heartbeat_interval)
+    W->>C: KeepAlive open and bind (bidirectional)
+    W->>C: Query.Watch(QueryIn with after=position)
+    C-->>W: QueryOut(envelope)
+    W->>W: OnKind decode and project
+    Note over W: handler returns mutations, or nil for Skip
+    W->>S: ApplyMutations(scope, event_id, mutations or skip)
+    S->>V: Apply vectors and position in one transaction
+    V-->>S: committed position
+    S->>S: Notifier.Notify(index, event_id)
+    S-->>W: last_indexed_event_id
+    W->>C: KeepAlive heartbeat(position=event_id)
+    C-->>W: lock status, conflict carries current position
+    loop next event
+        C-->>W: QueryOut
+    end
+    Note over W,C: on idle, KeepAlive heartbeat repeats the current position
+```
+
+`Query.Watch` is **server-streaming**; the bidirectional stream here is the lock `KeepAlive`. The
+worker sends `Bind`, `Heartbeat` (carrying its position), and `Release`; the service replies with
+lock status and conflicts. `WaitForLock` itself is server-streaming and yields the grant. See
+[view-projections.md](view-projections.md#streams) for the shared pump stream model.
+
+The worker's in-memory position advances only after `ApplyMutations` succeeds. A failed apply leaves
+the position unchanged. A recoverable handler error drops the lease, backs off, reacquires the lock,
+and replays from the last PGCQRS-reported position. The service does not deduplicate by event ID; the
+vector position only moves forward, so replay converges under last-write-wins.
+
+### Read path (query)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Q as Query client
+    participant S as Search service
+    participant N as NotifierRegistry
+    participant V as Vector store
+
+    Q->>S: Search(scope, encoding, vector, top_k, min_score, predicates, until_version)
+    S->>V: Position(scope)
+    alt until_version is above the current position
+        S->>N: WaitForVersion(index, target, timeout_ms)
+        Note over N: local ApplyMutations calls wake waiters
+        N-->>S: reached, or deadline
+    end
+    S->>V: Search(scope, encoding, vector, top_k, min_score, predicates)
+    V-->>S: ranked results
+    S->>V: Position(scope)
+    V-->>S: last_indexed_event_id
+    S-->>Q: results and status OK, Stale, or Timeout
+```
+
+`Version` is a single `Position` read and returns the vector-store position. `until_version` waits
+are served from the process-local notifier, so only one search-service instance may be active per
+index. `after_version` compares the same position and reports `Stale` without waiting.
+
 Storage/domain types live in `pkg/indexer/semanticsearch/vector`; PostgreSQL storage lives in
 `pkg/indexer/semanticsearch/vectorpg`. Migrations stay in `pkg/indexer/semanticsearch/migrations` and
 are applied only by `./migrator vector`. Consumer-owned narrow interfaces sit at `v1`, semantic-search

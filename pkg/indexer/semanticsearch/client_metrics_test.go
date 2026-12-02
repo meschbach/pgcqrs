@@ -29,7 +29,7 @@ func collectClientCounter(t *testing.T, reader *sdkmetric.ManualReader, name str
 
 	var points []clientMetricPoint
 	for _, scope := range resource.ScopeMetrics {
-		if scope.Scope.Name != meterName {
+		if scope.Scope.Name != instrumentationName {
 			continue
 		}
 		for _, metric := range scope.Metrics {
@@ -52,6 +52,13 @@ func collectClientCounter(t *testing.T, reader *sdkmetric.ManualReader, name str
 		}
 	}
 	return points
+}
+
+func TestClientMetricsUsePackageScope(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch", instrumentationName)
+	assert.NotEqual(t, vector.MeterName, instrumentationName)
 }
 
 func TestClientMetricsAttribution(t *testing.T) {

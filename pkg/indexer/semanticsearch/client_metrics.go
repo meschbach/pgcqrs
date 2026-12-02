@@ -29,7 +29,7 @@ func startClientSpan(
 	if encoding != nil {
 		attributes = append(attributes, vector.EncodingAttributes(*encoding)...)
 	}
-	return otel.Tracer("github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch").Start(
+	return otel.Tracer(instrumentationName).Start(
 		ctx,
 		"semanticsearch.client."+operation,
 		trace.WithAttributes(attributes...),
@@ -54,7 +54,7 @@ func recordClientOperation(
 	encoding *vector.Encoding,
 	err error,
 ) {
-	counter, counterErr := otel.Meter(meterName).Int64Counter(clientCounterName,
+	counter, counterErr := otel.Meter(instrumentationName).Int64Counter(clientCounterName,
 		metric.WithDescription("Semantic-search client callback, apply, search, and version outcomes"),
 		metric.WithUnit("{operation}"))
 	if counterErr != nil {

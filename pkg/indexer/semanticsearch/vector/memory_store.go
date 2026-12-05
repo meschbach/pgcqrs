@@ -378,6 +378,23 @@ func MetadataContains(predicates, metadata map[string]any) bool {
 	return containsNormalized(normalizedPredicates, normalizedMetadata)
 }
 
+// arrayContains implements JSONB array containment: every predicate element
+// must be contained in the stored array; a non-subset array does not match.
+func arrayContains(want []any, got any) bool {
+	gotArray, ok := got.([]any)
+	if !ok {
+		return false
+	}
+	for _, wantElement := range want {
+		if !slices.ContainsFunc(gotArray, func(gotElement any) bool {
+			return containsNormalized(wantElement, gotElement)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func containsNormalized(want, got any) bool {
 	switch wantValue := want.(type) {
 	case map[string]any:
@@ -393,15 +410,7 @@ func containsNormalized(want, got any) bool {
 		}
 		return true
 	case []any:
-		gotArray, ok := got.([]any)
-		if !ok {
-			return false
-		}
-		return slices.ContainsFunc(wantValue, func(wantElement any) bool {
-			return slices.ContainsFunc(gotArray, func(gotElement any) bool {
-				return containsNormalized(wantElement, gotElement)
-			})
-		})
+		return arrayContains(wantValue, got)
 	default:
 		return reflect.DeepEqual(want, got)
 	}

@@ -28,7 +28,7 @@ func NewStoreMetrics(meter metric.Meter) (*StoreMetrics, error) {
 	m := &StoreMetrics{}
 	var err error
 	m.operations, err = meter.Int64Counter("semanticsearch.operations",
-		metric.WithDescription("Vector store apply, search, position, and migrate outcomes"),
+		metric.WithDescription("Vector store apply, search, and position outcomes"),
 		metric.WithUnit("{operation}"))
 	if err != nil {
 		return nil, err

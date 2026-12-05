@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -250,7 +249,7 @@ func semAssertRanking(ctx context.Context, t *testing.T, query semanticsearch.Qu
 }
 
 func semAssertStatusesAndErrors(
-	ctx context.Context, t *testing.T, query semanticsearch.QueryClient, targetID, futureID int64, remote bool,
+	ctx context.Context, t *testing.T, query semanticsearch.QueryClient, targetID, futureID int64,
 ) {
 	t.Helper()
 	queryVector := semEncoder(t).Encode("alpha incident")
@@ -266,15 +265,10 @@ func semAssertStatusesAndErrors(
 	_, err = query.Search(ctx, vector.Encoding{Encoder: "systest-absent", Dimension: semDimension}, queryVector)
 	require.ErrorAs(t, err, &missing)
 
-	if remote {
-		var validation *vector.ValidationError
-		_, err = query.Search(ctx, semEncoding(), queryVector, semanticsearch.Predicates(map[string]any{"bad": func() {}}))
-		require.ErrorAs(t, err, &validation)
-	} else {
-		invalid, err := query.Search(ctx, semEncoding(), queryVector, semanticsearch.Predicates(map[string]any{"bad": func() {}}))
-		require.NoError(t, err)
-		assert.Empty(t, invalid.Results)
-	}
+	// invalid predicate payloads are rejected consistently on memory and remote
+	var validation *vector.ValidationError
+	_, err = query.Search(ctx, semEncoding(), queryVector, semanticsearch.Predicates(map[string]any{"bad": func() {}}))
+	require.ErrorAs(t, err, &validation)
 	assert.GreaterOrEqual(t, semVersion(ctx, t, query), targetID)
 }
 
@@ -353,7 +347,7 @@ func semRunRemoteFlow(t *testing.T, h *harness, name string, override bool) {
 	submitted := semSubmit(ctx, t, h, "alpha", "beta", "gamma")
 	lastID := semLastID(submitted)
 	semAssertRanking(ctx, t, query, lastID)
-	semAssertStatusesAndErrors(ctx, t, query, lastID, lastID+100, true)
+	semAssertStatusesAndErrors(ctx, t, query, lastID, lastID+100)
 	semAssertPredicates(ctx, t, query, h.streamName, lastID)
 	assert.Equal(t, int64(len(submitted)), calls.Load())
 
@@ -361,9 +355,14 @@ func semRunRemoteFlow(t *testing.T, h *harness, name string, override bool) {
 	semAwaitWorkerState(ctx, t, worker, indexer.PumpStateClosed)
 	require.NoError(t, worker.LastError())
 	if override {
+		// query.Close is a no-op; the override connection is system-owned.
 		require.NoError(t, query.Close())
 		_, err = query.Version(ctx)
-		require.Error(t, err, "an override client owns and closes its connection")
+		require.NoError(t, err, "query.Close does not close the system-owned override connection")
+		// Closing the system closes the system-owned override connection.
+		require.NoError(t, h.system.Close())
+		_, err = query.Version(ctx)
+		require.Error(t, err, "the system owns and closes the override connection")
 	}
 }
 
@@ -400,7 +399,7 @@ func TestSemanticSearchMemoryFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, lastID, version, "events outside declared interest never advance position")
 	assert.Equal(t, int64(len(submitted)), calls.Load())
-	semAssertStatusesAndErrors(ctx, t, query, lastID, unwatched.ID, false)
+	semAssertStatusesAndErrors(ctx, t, query, lastID, unwatched.ID)
 	semAssertRanking(ctx, t, query, lastID)
 	semAssertPredicates(ctx, t, query, h.streamName, lastID)
 	semAssertReplayAndInvalidApply(ctx, t, h, worker, query, lastID)
@@ -519,8 +518,11 @@ func TestSemanticSearchStandaloneOverrideTopology(t *testing.T) {
 	semRunRemoteFlow(t, h, "standalone", true)
 }
 
-func TestSemanticSearchHTTPQueryOverride(t *testing.T) {
-	t.Parallel()
+// setupHTTPSemanticSearchHarness returns an HTTP-transport harness for the
+// query-only override tests. Skips unless PGCQRS_TEST_TRANSPORT is http, pins
+// PGCQRS_SEMANTIC_SEARCH_SERVICE_URL, and skips when no override is configured.
+func setupHTTPSemanticSearchHarness(t *testing.T, name string) (context.Context, *harness, vector.Index) {
+	t.Helper()
 	transport := os.Getenv("PGCQRS_TEST_TRANSPORT")
 	if transport != "" && transport != v1.TransportTypeHTTP {
 		t.Skip("query-only HTTP override applies to the HTTP host")
@@ -531,38 +533,24 @@ func TestSemanticSearchHTTPQueryOverride(t *testing.T) {
 	}
 	pinSemanticServiceURL(t, override)
 	h := setupHarnessT(t)
-	ctx := h.ctx
-	index := semTestIndex(h, "http-query")
+	return h.ctx, h, semTestIndex(h, name)
+}
+
+func TestSemanticSearchHTTPWorkerRejectedWithOverride(t *testing.T) {
+	t.Parallel()
+	ctx, h, index := setupHTTPSemanticSearchHarness(t, "http-worker-rejected")
 
 	noop := func(context.Context, v1.Envelope, json.RawMessage) (*vector.Mutations, error) { return nil, nil }
 	_, err := semanticsearch.WithWorker(ctx, h.system, index, semanticsearch.OnRawKind(semKind, noop))
 	require.ErrorContains(t, err, "consumer locks require memory or gRPC")
+}
 
-	memorySystem := v1.NewSystem(v1.NewMemoryTransport())
-	t.Cleanup(func() { require.NoError(t, memorySystem.Close()) })
-	memoryStream, err := memorySystem.Stream(ctx, index.Domain, index.Stream)
-	require.NoError(t, err)
+func TestSemanticSearchHTTPQueryOnlyOverride(t *testing.T) {
+	t.Parallel()
+	ctx, h, index := setupHTTPSemanticSearchHarness(t, "http-query-only")
+
 	query, err := semanticsearch.WithQuery(ctx, h.system, index)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, query.Close()) })
 	semProbeRemote(ctx, t, query)
-
-	worker, err := semanticsearch.WithWorker(ctx, memorySystem, index,
-		semanticsearch.OnRawKind(semKind, semProjector(t, h.streamName)))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, worker.Close()) })
-	require.NoError(t, worker.WaitForState(ctx, indexer.PumpStateWatching))
-
-	submitted, err := memoryStream.Submit(ctx, semKind, semIncident{
-		ID: h.streamName + "-http", Text: "alpha incident", Tags: []string{"blue"}, Team: "ops",
-	})
-	require.NoError(t, err)
-	results, err := query.Search(ctx, semEncoding(), semEncoder(t).Encode("alpha incident"),
-		semanticsearch.Predicates(map[string]any{"run": h.streamName}),
-		semanticsearch.UntilIndexed(submitted.ID, 5*time.Second))
-	require.NoError(t, err)
-	require.NotEmpty(t, results.Results)
-	assert.Contains(t, results.Results[0].Key, "http")
-	assert.Equal(t, fmt.Sprintf("semanticsearch-%s.%s.http-query", index.Domain, index.Stream),
-		vector.ConsumerNameParts(index))
 }

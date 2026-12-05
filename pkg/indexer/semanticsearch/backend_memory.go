@@ -34,6 +34,11 @@ func (b *memoryBackend) Apply(ctx context.Context, index vector.Index, eventID i
 func (b *memoryBackend) Search(
 	ctx context.Context, index vector.Index, encoding vector.Encoding, query []float32, cfg searchConfig,
 ) (*SearchResults, error) {
+	// Predicates must be a JSON-object map; reject unserializable values
+	// instead of silently returning no match, matching service validation.
+	if _, err := vector.NormalizeMetadata(cfg.predicates); err != nil {
+		return nil, err
+	}
 	position, missing, err := memoryPosition(ctx, b.store, index)
 	if err != nil {
 		return nil, err

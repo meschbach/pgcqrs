@@ -8,4 +8,5 @@ DROP TABLE IF EXISTS vectors_768;
 DROP TABLE IF EXISTS documents_768;
 DROP TABLE IF EXISTS vectors_384;
 DROP TABLE IF EXISTS documents_384;
+-- Retired embedding-schema table; see 000005's down migration.
 DROP TABLE IF EXISTS index_encoders;

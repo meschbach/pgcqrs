@@ -74,11 +74,11 @@ func WithWorker(ctx context.Context, sys *v1.System, index vector.Index, opts ..
 		return nil, err
 	}
 
-	backend, err := resolveBackend(sys, cfg.store)
+	factory, err := buildPumpFactory(sys.Transport, cfg.holder, vector.ConsumerNameParts(index), cfg.ttl)
 	if err != nil {
 		return nil, err
 	}
-	factory, err := buildPumpFactory(sys.Transport, cfg.holder, vector.ConsumerNameParts(index), cfg.ttl)
+	backend, err := resolveBackend(sys, cfg.store)
 	if err != nil {
 		return nil, err
 	}

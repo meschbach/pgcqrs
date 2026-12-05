@@ -72,15 +72,29 @@ func (c *Config) SystemFromConfig() (*System, error) {
 		return nil, &UnknownTransportError{TransportType: c.TransportType}
 	}
 	sys := NewSystem(physical)
-	if c.SemanticSearchServiceURL == "" {
-		return sys, nil
+	if err := sys.applySemanticSearchOverride(c.SemanticSearchServiceURL, physical); err != nil {
+		return nil, err
 	}
-	conn, err := DialGRPC(c.SemanticSearchServiceURL)
-	if err != nil {
-		return nil, errors.Join(err, physical.Close())
-	}
-	sys.setSemanticSearchSubsystem(newSemanticSearchSubsystem(conn, nil, true))
 	return sys, nil
+}
+
+// applySemanticSearchOverride dials a dedicated semantic-search endpoint, from
+// the config field or PGCQRS_SEMANTIC_SEARCH_SERVICE_URL, and registers a
+// system-owned subsystem. No-op when no override is configured.
+func (s *System) applySemanticSearchOverride(configured string, physical Transport) error {
+	semanticSearchServiceURL := configured
+	if semanticSearchServiceURL == "" {
+		semanticSearchServiceURL = SemanticSearchServiceURL()
+	}
+	if semanticSearchServiceURL == "" {
+		return nil
+	}
+	conn, err := DialGRPC(semanticSearchServiceURL)
+	if err != nil {
+		return errors.Join(err, physical.Close())
+	}
+	s.setSemanticSearchSubsystem(newSemanticSearchSubsystem(conn, nil, true))
+	return nil
 }
 
 // UnknownTransportError represents an error for an unrecognized transport type.

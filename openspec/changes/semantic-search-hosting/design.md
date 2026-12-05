@@ -57,6 +57,17 @@ Flat forms (`primary`, `down`, `version`, `vector`, `vector-down`, `vector-versi
 the two repositories get identical rituals and the verb is explicit; the old flat family existed because vector
 was retrofitted beside the original primary commands. DSN rules are unchanged.
 
+### Decision: Migration observability is owned by the migrator, not the service
+
+Schema migrations are applied by `./migrator vector up|down|version`, which wraps the third-party
+`golang-migrate` library. The service observability requirement covers runtime store applies, vector
+writes, search, and version; it SHALL NOT require spans or metrics from the migrator. Instrumenting
+`golang-migrate` would mean wrapping or forking a library this project does not own, and the cost is
+not justified. Operators observe migration state through the command output and
+`./migrator vector version`; schema correctness is guarded by migration round-trip tests. Rationale:
+keep the telemetry contract on code this project owns and avoid coupling service observability to a
+dependency's internal lifecycle.
+
 ### Decision: View-specialized split: client pump, service store/search
 The semantic-search service does not watch PGCQRS. It owns vectorized storage and exposes `SemanticSearchStore` and `SemanticSearchQuery` gRPC services. The worker client owns the view-style pump.
 

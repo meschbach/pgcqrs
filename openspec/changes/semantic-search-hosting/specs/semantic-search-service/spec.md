@@ -327,7 +327,7 @@ The service SHALL accept `ApplyMutations`, `Search`, and `Version` from any clie
 - **THEN** the service validates the request contract and applies it without a service-specific client credential or role check
 
 ### Requirement: Semantic-search service operations emit traces and metrics
-The service SHALL emit spans covering store applies, vector writes, search, version, and migrations. Metrics SHALL report apply/search/version outcomes attributable to index scope and encoding where applicable.
+The service SHALL emit spans covering store applies, vector writes, search, and version. Migration execution is owned by the `./migrator vector` command, which wraps a third-party migration library, and SHALL NOT be covered by service spans or metrics; operators observe schema state through the command output and `./migrator vector version`. Metrics SHALL report apply/search/version outcomes attributable to index scope and encoding where applicable.
 
 #### Scenario: Store apply is traced and measured
 - **WHEN** a client applies mutations or skip through the store API
@@ -338,5 +338,5 @@ The service SHALL emit spans covering store applies, vector writes, search, vers
 - **THEN** spans cover search handling and metrics record the outcome attributed to index scope and encoding
 
 #### Scenario: Store operations are traced and measured
-- **WHEN** the service writes mutations, migrates the vector schema, or reads position
+- **WHEN** the service writes mutations or reads position
 - **THEN** spans cover the store operation and metrics record failures and outcomes attributable to index scope and encoding where applicable

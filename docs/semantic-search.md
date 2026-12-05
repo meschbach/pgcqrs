@@ -200,7 +200,9 @@ Migrations are applied by the migrator command with a DDL-capable DSN, **never a
 with the runtime DML DSN. This split is why the dev stack gives the migrator a superuser DSN and the
 service a DML-only role (`deploy/docker-compose/vchord/setup.sql`). Static SQL cannot
 interpolate environment variables; operator instructions there name the env var but the SQL grants
-remain explicit.
+remain explicit. The migrator wraps a third-party migration library and is intentionally outside the
+service's span/metric contract: observe schema state with `./migrator vector version` and the
+command output. Schema correctness is covered by migration round-trip tests.
 
 There is no schema translation or data-preserving migration from legacy embedding data. Encoder
 registrations, vectors, and positions from `embedding-*` indexes are discarded. Use a fresh vector

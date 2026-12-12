@@ -25,6 +25,7 @@ func main() {
 					return err
 				}
 			}
+			cfg.SemanticSearch.ApplyEnv()
 			cmdContext := cmd.Context()
 			service.Serve(cmdContext, &cfg)
 			return nil

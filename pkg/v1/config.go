@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/meschbach/go-junk-bucket/pkg"
@@ -24,6 +25,9 @@ type Config struct {
 
 	// ServiceURL is the URL to connect to for the HTTP service layer
 	ServiceURL string `json:"service-url"`
+
+	// SemanticSearchServiceURL is the dedicated semantic-search gRPC endpoint.
+	SemanticSearchServiceURL string `json:"semantic-search-service-url"`
 }
 
 // NewConfig creates a new client configuration with default values.
@@ -43,6 +47,7 @@ func (c *Config) LoadEnv() *Config {
 func (c *Config) LoadEnvWithPrefix(prefix string) *Config {
 	c.ServiceURL = pkg.EnvOrDefault(prefix+"PGCQRS_SERVICE_URL", c.ServiceURL)
 	c.TransportType = pkg.EnvOrDefault(prefix+"PGCQRS_SERVICE_TRANSPORT", c.TransportType)
+	c.SemanticSearchServiceURL = pkg.EnvOrDefault(prefix+"PGCQRS_SEMANTIC_SEARCH_SERVICE_URL", c.SemanticSearchServiceURL)
 	fmt.Printf("Using %q for service transport\n", c.TransportType)
 	return c
 }
@@ -66,7 +71,30 @@ func (c *Config) SystemFromConfig() (*System, error) {
 	default:
 		return nil, &UnknownTransportError{TransportType: c.TransportType}
 	}
-	return NewSystem(physical), nil
+	sys := NewSystem(physical)
+	if err := sys.applySemanticSearchOverride(c.SemanticSearchServiceURL, physical); err != nil {
+		return nil, err
+	}
+	return sys, nil
+}
+
+// applySemanticSearchOverride dials a dedicated semantic-search endpoint, from
+// the config field or PGCQRS_SEMANTIC_SEARCH_SERVICE_URL, and registers a
+// system-owned subsystem. No-op when no override is configured.
+func (s *System) applySemanticSearchOverride(configured string, physical Transport) error {
+	semanticSearchServiceURL := configured
+	if semanticSearchServiceURL == "" {
+		semanticSearchServiceURL = SemanticSearchServiceURL()
+	}
+	if semanticSearchServiceURL == "" {
+		return nil
+	}
+	conn, err := DialGRPC(semanticSearchServiceURL)
+	if err != nil {
+		return errors.Join(err, physical.Close())
+	}
+	s.setSemanticSearchSubsystem(newSemanticSearchSubsystem(conn, nil, true))
+	return nil
 }
 
 // UnknownTransportError represents an error for an unrecognized transport type.

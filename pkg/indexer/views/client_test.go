@@ -106,24 +106,24 @@ func TestClientGetAfterSatisfied(t *testing.T) {
 	t.Parallel()
 	ctx, client, _ := setupClientWithEvents(t, 5)
 
-	// After submitting 5 events (IDs 0-4), version is 4
+	// After submitting 5 events (IDs 1-5), version is 5
 	entity, result, err := client.Get(ctx, "items", NewKey("item-1"), After(3))
 	require.NoError(t, err)
 	assert.Equal(t, StatusOK, result.Status)
 	require.NotNil(t, entity)
-	assert.Equal(t, int64(4), entity.Version)
+	assert.Equal(t, int64(5), entity.Version)
 }
 
 func TestClientGetAfterStale(t *testing.T) {
 	t.Parallel()
 	ctx, client, _ := setupClientWithEvents(t, 2)
 
-	// After submitting 2 events (IDs 0-1), version is 1
+	// After submitting 2 events (IDs 1-2), version is 2
 	entity, result, err := client.Get(ctx, "items", NewKey("item-1"), After(5))
 	require.NoError(t, err)
 	assert.Equal(t, StatusStale, result.Status)
 	require.NotNil(t, entity)
-	assert.Equal(t, int64(1), entity.Version)
+	assert.Equal(t, int64(2), entity.Version)
 }
 
 func TestClientGetUntilVersionWaitsForNilEntity(t *testing.T) {
@@ -155,22 +155,22 @@ func TestClientGetUntilVersionTimeout(t *testing.T) {
 	t.Parallel()
 	ctx, client, _ := setupClientWithEvents(t, 2)
 
-	// After submitting 2 events (IDs 0-1), version is 1
+	// After submitting 2 events (IDs 1-2), version is 2
 	entity, result, err := client.Get(ctx, "items", NewKey("item-1"), UntilVersion(10, 50*time.Millisecond))
 	require.NoError(t, err)
 	assert.Equal(t, StatusTimeout, result.Status)
 	require.NotNil(t, entity)
-	assert.Equal(t, int64(1), entity.Version)
+	assert.Equal(t, int64(2), entity.Version)
 }
 
 func TestClientVersion(t *testing.T) {
 	t.Parallel()
 	ctx, client, _ := setupClientWithEvents(t, 42)
 
-	// After submitting 42 events (IDs 0-41), version is 41
+	// After submitting 42 events (IDs 1-42), version is 42
 	version, err := client.Version(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, int64(41), version)
+	assert.Equal(t, int64(42), version)
 }
 
 func TestClientOnChange(t *testing.T) {
@@ -323,7 +323,7 @@ func TestClientGetUntilVersionStoreAlreadyAtTarget(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 
-	// Events: ID 0, 1 → the-foo    ID 2 → the-bar (independent entity kind)
+	// Events: ID 1, 2 → the-foo    ID 3 → the-bar (independent entity kind)
 	_, err = stream.Submit(ctx, "FooEvent", FooData{Name: "first"})
 	require.NoError(t, err)
 	_, err = stream.Submit(ctx, "FooEvent", FooData{Name: "second"})
@@ -331,20 +331,21 @@ func TestClientGetUntilVersionStoreAlreadyAtTarget(t *testing.T) {
 	barSubmit, err := stream.Submit(ctx, "BarEvent", BarData{Value: 42})
 	require.NoError(t, err)
 
-	// Synchronize: ensure pump has processed event 2 before we test
+	// Synchronize: ensure pump has processed the bar event before we test
 	_, syncResult, err := client.Get(ctx, "bars", NewKey("the-bar"), UntilVersion(barSubmit.ID, 5*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, StatusOK, syncResult.Status)
 
-	// Get the-foo at target version 2. Entity the-foo is at version 1 (never
-	// touched by event 2), so the Get goes through waitForVersion. The store
-	// is already at version 2, so storeAlreadyAtVersion should refetch and
-	// return the entity. Without the fix this would time out (50ms).
+	// Get the-foo at the store's target version. Entity the-foo is at
+	// version 2 (never touched by the bar event), so the Get goes through
+	// waitForVersion. The store is already at the target version, so
+	// storeAlreadyAtVersion should refetch and return the entity. Without the
+	// fix this would time out (50ms).
 	entity, result, err := client.Get(ctx, "foos", NewKey("the-foo"), UntilVersion(barSubmit.ID, 50*time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, StatusOK, result.Status, "without storeAlreadyAtVersion fix this would timeout")
 	require.NotNil(t, entity)
-	assert.Equal(t, int64(1), entity.Version, "the-foo was last updated by event 1")
+	assert.Equal(t, int64(2), entity.Version, "the-foo was last updated by event 2")
 }
 
 func TestWithMemorySystem(t *testing.T) {

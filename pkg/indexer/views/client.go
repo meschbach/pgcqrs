@@ -45,7 +45,10 @@ type holderOption struct{ name string }
 
 func (o holderOption) applyClient(c *clientConfig) { c.holder = o.name }
 
-// WithHolder sets the holder identity for the consumer lock. Defaults to projection name.
+// WithHolder sets the holder identity labeling which instance holds the
+// consumer lock (e.g., a pod name for observability). It does not affect the
+// lock partition or the stored consumer position: the consumer name stays
+// pinned to the projection's consumer identity. Defaults to the consumer name.
 func WithHolder(name string) ClientOption { return holderOption{name: name} }
 
 // With creates a projection client running against the given system.
@@ -127,7 +130,7 @@ func newClient[L indexer.Lock](ctx context.Context, transport v1.Transport, proj
 
 	notifier := NewNotifier()
 	vi := NewIndexer(proj, parts.store, notifier, stream)
-	pump := buildPump(parts.wire, vi, cfg.holder, cfg.ttl)
+	pump := buildPump(parts.wire, vi, cfg.holder, proj.consumerName, cfg.ttl)
 	reader := parts.buildReader(notifier)
 
 	errChan := make(chan error, 1)
@@ -157,8 +160,12 @@ func newClient[L indexer.Lock](ctx context.Context, transport v1.Transport, proj
 	return client, nil
 }
 
-func buildPump[L indexer.Lock](wire indexer.Wire[L], idx indexer.Indexer, holder string, ttl time.Duration) *indexer.Pump[L] {
-	return indexer.NewPump(wire, idx, holder, indexer.WithTTL(ttl))
+// buildPump assembles the shared pump with the consumer name pinned to the
+// projection's consumer identity. The holder is a label-only argument: a custom
+// holder names who holds the lock for observability, while the lock partition
+// and stored position stay keyed to the consumer name.
+func buildPump[L indexer.Lock](wire indexer.Wire[L], idx indexer.Indexer, holder, consumer string, ttl time.Duration) *indexer.Pump[L] {
+	return indexer.NewPump(wire, idx, holder, indexer.WithConsumer(consumer), indexer.WithTTL(ttl))
 }
 
 // Get retrieves entity state with optional version constraints.

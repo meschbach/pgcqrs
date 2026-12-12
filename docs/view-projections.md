@@ -10,8 +10,8 @@ Developer's Process                        pgcqrs Service
 │                              │          │                          │
 │  Pump.Run():                 │          │  Existing Services:      │
 │  ┌────────────────────────┐  │          │  ├─ Command              │
-│  │ 1. Wire.TryAcquire ────│──│─────────►│  ├─ Query                │
-│  │ 2. Wire.GetPosition ───│──│─────────►│  ├─ ConsumerLock         │
+│  │ 1. Wire.WaitForLock ───│──│─────────►│  ├─ Query                │
+│  │ 2. ◄─ lock + position ─│──│──────────│  ├─ ConsumerLock         │
 │  │ 3. indexer.Query()     │  │          │  └─ ConsumerPosition     │
 │  │ 4. query.Watch(ctx)    │  │          │                          │
 │  │ 5. TickWithID() ◄──────│──│──────────│  KV Services:            │
@@ -36,6 +36,44 @@ Developer's Process                        pgcqrs Service
   - `PGStore`: PostgreSQL-backed (server-side)
 - **Notifier**: Broadcasts changes to observers
 - **Pump**: Drives event processing — acquires lock, resumes from position, watches events, heartbeats
+
+## Pump sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as Host process
+    participant C as PGCQRS core
+    participant S as Projection store
+
+    H->>C: WaitForLock(domain, stream, consumer, ttl)
+    C-->>H: LockGranted(position, heartbeat_interval)
+    H->>C: KeepAlive open and bind (bidirectional)
+    H->>C: Query.Watch(QueryIn with after=position)
+    C-->>H: QueryOut(envelope)
+    H->>H: OnKind decode and project
+    H->>S: ApplyMutations or Persist
+    S-->>H: committed
+    H->>C: KeepAlive heartbeat(position=event_id)
+    Note over H,C: position advances only after the store commit succeeds
+    loop next event
+        C-->>H: QueryOut
+    end
+    Note over H,C: on idle, KeepAlive heartbeat repeats the current position
+```
+
+### Streams
+
+The pump uses three RPCs across two stream shapes:
+
+- `Query.Watch` is **server-streaming**: one `QueryIn`, then `QueryOut` messages until cancellation.
+- `ConsumerLock.WaitForLock` is **server-streaming**: it yields the grant (position and heartbeat
+  interval).
+- `ConsumerLock.KeepAlive` is **bidirectional**: the client sends `Bind`, `Heartbeat` (carrying the
+  consumer position), and `Release`; the service sends lock status and conflict responses.
+
+The position carried by `Heartbeat` is the pump's resume point. It advances only after the handler
+and store commit succeed, so a failed apply replays from the previous position.
 
 ## Transport Support
 

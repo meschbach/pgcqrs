@@ -125,7 +125,7 @@ func ExampleClient_Get() {
 	}
 
 	// Output:
-	// Status: OK, Version: 0
+	// Status: OK, Version: 1
 	// Status: Stale
 }
 
@@ -167,7 +167,7 @@ func ExampleClient_OnChange() {
 	time.Sleep(100 * time.Millisecond)
 
 	// Output:
-	// Version 0: 1 upserts
+	// Version 1: 1 upserts
 }
 
 func ExampleUntilVersion() {
@@ -198,8 +198,8 @@ func ExampleUntilVersion() {
 	stream.MustSubmit(ctx, "ItemCreated", ItemCreated{ItemID: "item-1", Name: "Widget", Price: 100})
 	stream.MustSubmit(ctx, "ItemCreated", ItemCreated{ItemID: "item-2", Name: "Gadget", Price: 200})
 
-	// Wait for version 1 (second event) with timeout
-	entity, result, err := client.Get(ctx, "items", views.NewKey("item-2"), views.UntilVersion(1, 200*time.Millisecond))
+	// Wait for version 2 (second event) with timeout
+	entity, result, err := client.Get(ctx, "items", views.NewKey("item-2"), views.UntilVersion(2, 200*time.Millisecond))
 	if err != nil {
 		panic(err)
 	}
@@ -217,6 +217,6 @@ func ExampleUntilVersion() {
 	}
 
 	// Output:
-	// Got entity at version 1
+	// Got entity at version 2
 	// Timeout waiting for version 999
 }

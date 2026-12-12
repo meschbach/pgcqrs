@@ -41,6 +41,17 @@ func (m *memory) ViewConnectivity() ViewConnectivity {
 	return ViewConnectivity{Memory: true}
 }
 
+// LockConnectivity reports that consumer locks are served in-process.
+func (m *memory) LockConnectivity() LockConnectivity {
+	return LockConnectivity{Memory: true}
+}
+
+// SemanticSearchConnectivity reports that semantic search is available
+// in-process. The vector backend is supplied by the client's explicit option.
+func (m *memory) SemanticSearchConnectivity() SemanticSearchConnectivity {
+	return SemanticSearchConnectivity{Memory: true}
+}
+
 type memoryLockState struct {
 	holder         string
 	acquiredAt     time.Time
@@ -64,6 +75,11 @@ type memoryStream struct {
 }
 
 type memoryPacket struct {
+	// id is the event's stream-unique ID, assigned at submit: 1-based, so a
+	// position of 0 unambiguously means "no position recorded" (the service
+	// and gRPC transports assign IDs the same way). Packets are append-only,
+	// so the invariant id == index+1 always holds.
+	id   int64
 	when time.Time
 	kind string
 	data []byte
@@ -271,8 +287,9 @@ func (m *memory) Submit(ctx context.Context, domain, stream, kind string, event 
 
 		stream := m.domains[domain].streams[stream]
 
-		out = int64(len(stream.packets))
+		out = int64(len(stream.packets)) + 1
 		packet := memoryPacket{
+			id:   out,
 			kind: kind,
 			when: time.Now(),
 			data: bytes,
@@ -307,10 +324,10 @@ func (m *memory) GetEvent(ctx context.Context, domain, stream string, id int64, 
 		if !ok {
 			return
 		}
-		if len(s.packets) <= int(id) {
+		if id < 1 || int(id) > len(s.packets) {
 			return
 		}
-		event := s.packets[id]
+		event := s.packets[id-1]
 		data = event.data
 		missing = false
 	}}); err != nil {
@@ -334,12 +351,12 @@ func (m *memory) GetEnvelope(ctx context.Context, domain, stream string, id int6
 		if !ok {
 			return
 		}
-		if len(s.packets) <= int(id) {
+		if id < 1 || int(id) > len(s.packets) {
 			return
 		}
-		p := s.packets[id]
+		p := s.packets[id-1]
 		envelope = Envelope{
-			ID:   id,
+			ID:   p.id,
 			When: FormatEnvelopeWhen(p.when),
 			Kind: p.kind,
 		}
@@ -357,9 +374,9 @@ func (m *memory) AllEnvelopes(ctx context.Context, domain, stream string) ([]Env
 	var envelopes []Envelope
 	if err := m.simulateNetwork(ctx, &memoryFuncOp{func(m *memory) {
 		event := m.domains[domain].streams[stream].packets
-		for id, e := range event {
+		for _, e := range event {
 			envelopes = append(envelopes, Envelope{
-				ID:   int64(id),
+				ID:   e.id,
 				When: FormatEnvelopeWhen(e.when),
 				Kind: e.kind,
 			})
@@ -427,13 +444,17 @@ func (m *memory) QueryBatchR2(parent context.Context, domain, stream string, que
 	}
 
 	for _, e := range envelopes {
+		// Explicit ID lookups are not filtered by position: After applies to
+		// kind clauses only. This mirrors the SQL server, whose matchID
+		// operation ignores UpdateAfterID, and the query2 documentation
+		// ("After() does not apply to OnID clauses").
+		if err := m.processEnvelopeForIDs(parent, domain, stream, query, e, out); err != nil {
+			return err
+		}
 		if query.AfterID != nil && e.ID <= *query.AfterID {
 			continue
 		}
 		if err := m.processEnvelopeForKinds(parent, domain, stream, query, e, out); err != nil {
-			return err
-		}
-		if err := m.processEnvelopeForIDs(parent, domain, stream, query, e, out); err != nil {
 			return err
 		}
 	}

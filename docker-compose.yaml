@@ -13,7 +13,31 @@ services:
       OTEL_EXPORTER: grpc
       OTEL_SERVICE_NAME: "pgcqrs-migrator"
       ENV: "dev"
-    command: ["primary"]
+    command: ["primary", "up"]
+    networks:
+      - internal
+      - platform
+
+  semantic-search:
+    build:
+      context: .
+      dockerfile: cmd/semantic-search/Dockerfile
+      args:
+        BUILDKIT_INLINE_CACHE: 1
+    restart: always
+    environment:
+      PGCQRS_SEMANTIC_SEARCH_STORE_URL: pgcqrs:pgcqrs-password@vchord:5432/pgcqrs_vector?sslmode=disable
+      PGCQRS_SEMANTIC_SEARCH_LISTENER_ADDRESS: 0.0.0.0:9003
+      # Open Telemetry Configuration
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://pgcqrs_devxp_otel:4317"
+      OTEL_LOG_LEVEL: debug
+      OTEL_EXPORTER: grpc
+      OTEL_SERVICE_NAME: "semantic-search"
+      ENV: "dev"
+    ports:
+      - "26003:9003"
+    expose:
+      - 9003
     networks:
       - internal
       - platform
@@ -30,6 +54,8 @@ services:
       PGCQRS_LISTENER_ADDRESS: 0.0.0.0:9000
       PGCQRS_GRPC_LISTENER_ADDRESS: 0.0.0.0:9001
       PGCQRS_OPS_LISTENER_ADDRESS: 0.0.0.0:9002
+      PGCQRS_SEMANTIC_SEARCH_ENABLED: "true"
+      PGCQRS_SEMANTIC_SEARCH_STORE_URL: pgcqrs:pgcqrs-password@vchord:5432/pgcqrs_vector?sslmode=disable
       # Open Telemetry Configuration
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://pgcqrs_devxp_otel:4317"
       OTEL_LOG_LEVEL: debug

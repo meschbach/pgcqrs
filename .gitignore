@@ -4,8 +4,12 @@
 /run/
 /.idea
 /pgcqrs
+/semantic-search
 build/
 arm64_darwin
 arm64_linux
 amd64_darwin
 amd64_linux
+/.mailbox
+/.opencode
+/.ocr

@@ -41,6 +41,17 @@ readiness as a database health check. Making readiness DB-aware is a known TODO.
   `/service health-check ops` — a small bundled CLI that probes `/ops/readiness` on the ops
   listener (`PGCQRS_OPS_LISTENER_ADDRESS`, default `127.0.0.1:9002`).
 
+## Semantic-search service
+
+The standalone `semantic-search` command (container service `semantic-search`, host port 26003 for
+gRPC) serves the store/query gRPC contract on `PGCQRS_SEMANTIC_SEARCH_LISTENER_ADDRESS` (default
+`0.0.0.0:9003`). It has no HTTP ops listener, so the `/ops/readiness` gate above applies only to the
+pgcqrs service; verify the standalone path with a gRPC `Version` request. Co-hosting the same
+handlers in pgcqrs requires explicit `semantic-search` activation (`enabled` plus `url`) and is off
+by default. Vector schema migrations are a separate migrator step with a DDL-capable
+`PGCQRS_SEMANTIC_SEARCH_STORE_URL`, never a service-startup step. URL precedence, topologies, and
+migration commands are documented in `docs/semantic-search.md`.
+
 ## Integration test diagnostics
 
 `integration-tests.sh` writes all diagnostics for a run into

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	storage2 "github.com/meschbach/pgcqrs/internal/service/storage"
 	svviews "github.com/meschbach/pgcqrs/internal/service/views"
+	semanticsearchservice "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/service"
 	"github.com/meschbach/pgcqrs/pkg/indexer/views"
 	vgrpc "github.com/meschbach/pgcqrs/pkg/indexer/views/grpc"
 	"github.com/meschbach/pgcqrs/pkg/ipc"
@@ -285,18 +286,47 @@ func (g *grpcQuery) processWatchResults(ctx context.Context, ops []storage2.Oper
 
 // grpcPort exports a Command and Query grpc with the specified configuration
 type grpcPort struct {
-	config        *GRPCListenerConfig
-	oldCore       *storage
-	core          *storage2.Repository
-	bus           *bus
-	consumerStore *storage2.ConsumerStore
-	pool          *pgxpool.Pool
+	config          *GRPCListenerConfig
+	oldCore         *storage
+	core            *storage2.Repository
+	bus             *bus
+	consumerStore   *storage2.ConsumerStore
+	pool            *pgxpool.Pool
+	semanticRuntime *semanticsearchservice.Runtime
 }
 
-func (g *grpcPort) Serve(ctx context.Context) error {
+func newGRPCPort(ctx context.Context, cfg *Config, s *service, pool *pgxpool.Pool) (*grpcPort, error) {
+	port := &grpcPort{
+		config:        cfg.GRPCListener,
+		oldCore:       s.storage,
+		core:          s.repository,
+		bus:           s.bus,
+		consumerStore: s.consumerStore,
+		pool:          pool,
+	}
+	if !cfg.SemanticSearch.Activated() {
+		return port, nil
+	}
+
+	searchRuntime, err := semanticsearchservice.NewRuntime(ctx, semanticsearchservice.RuntimeConfig{
+		StoreURL: cfg.SemanticSearch.runtimeDSN(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	port.semanticRuntime = searchRuntime
+	return port, nil
+}
+
+func (g *grpcPort) Serve(ctx context.Context) (problem error) {
 	if g.config == nil {
 		return suture.ErrDoNotRestart
 	}
+	defer func() {
+		if g.semanticRuntime != nil {
+			problem = errors.Join(problem, g.semanticRuntime.Close())
+		}
+	}()
 
 	opts, err := g.buildServerOptions()
 	if err != nil {
@@ -322,6 +352,11 @@ func (g *grpcPort) Serve(ctx context.Context) error {
 		consumerStore: g.consumerStore,
 		bus:           g.bus,
 	})
+	ipc.RegisterAdminServer(service, &grpcAdmin{
+		core: g.core,
+	})
+
+	g.registerSemanticSearch(service)
 
 	// Register ViewProjection services
 	if g.pool != nil {
@@ -337,6 +372,13 @@ func (g *grpcPort) Serve(ctx context.Context) error {
 	}
 
 	return g.runService(ctx, service, tcpListener)
+}
+
+func (g *grpcPort) registerSemanticSearch(server *grpc.Server) {
+	if g.semanticRuntime == nil {
+		return
+	}
+	g.semanticRuntime.Register(server)
 }
 
 func (g *grpcPort) buildServerOptions() ([]grpc.ServerOption, error) {

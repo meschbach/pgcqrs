@@ -93,7 +93,7 @@ func TestPumpPositionTracking(t *testing.T) {
 	_, err := transport.SetPosition(t.Context(), "test-domain", "test-stream", "test-holder", 1)
 	require.NoError(t, err)
 
-	// Submit 5 events (IDs 0-4); pump should only process IDs 2, 3, 4
+	// Submit 5 events (IDs 1-5); pump should only process IDs 2, 3, 4, 5
 	for i := 0; i < 5; i++ {
 		_, err = stream.Submit(t.Context(), "TestEvent", map[string]string{"key": "value"})
 		require.NoError(t, err)
@@ -111,9 +111,9 @@ func TestPumpPositionTracking(t *testing.T) {
 		return pump.State() == PumpStateWatching
 	}, 2*time.Second, 50*time.Millisecond)
 
-	// Wait for all 3 events to be processed
+	// Wait for all 4 events to be processed
 	require.Eventually(t, func() bool {
-		return len(indexer.getSeen()) >= 3
+		return len(indexer.getSeen()) >= 4
 	}, 5*time.Second, 50*time.Millisecond)
 
 	cancel()
@@ -123,10 +123,11 @@ func TestPumpPositionTracking(t *testing.T) {
 	}
 
 	seen := indexer.getSeen()
-	require.Len(t, seen, 3, "only events after position 1 should be processed")
+	require.Len(t, seen, 4, "only events after position 1 should be processed")
 	assert.Equal(t, int64(2), seen[0], "first processed event should be ID 2")
 	assert.Equal(t, int64(3), seen[1], "second processed event should be ID 3")
 	assert.Equal(t, int64(4), seen[2], "third processed event should be ID 4")
+	assert.Equal(t, int64(5), seen[3], "fourth processed event should be ID 5")
 
 	pos, found, err := transport.GetPosition(t.Context(), "test-domain", "test-stream", "test-holder")
 	require.NoError(t, err)
@@ -252,4 +253,39 @@ func TestPump_HandlerErrorTransitionsToFailed(t *testing.T) {
 	// Pump should have exited with an error (not context cancellation)
 	require.Error(t, runErr)
 	assert.NotErrorIs(t, runErr, context.Canceled, "should exit with application error, not context cancel")
+}
+
+// TestPumpReleasesLockOnShutdown guards the shutdown release path: the pump
+// must release its consumer lock when its context is canceled, not leave it
+// lingering until TTL expiry — otherwise the next instance of the same
+// consumer waits out the whole TTL before taking over.
+func TestPumpReleasesLockOnShutdown(t *testing.T) {
+	t.Parallel()
+
+	const (
+		domain   = "release-domain"
+		stream   = "release-stream"
+		consumer = "release-consumer"
+	)
+	transport, _, pump, _ := newRecordingPumpHarness(t, domain, stream, WithConsumer(consumer), WithTTL(30*time.Second))
+
+	pumpCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- pump.Run(pumpCtx) }()
+	require.NoError(t, pump.WaitForState(pumpCtx, PumpStateWatching))
+
+	// Shutdown: cancel and let the pump unwind.
+	cancel()
+	runErr := <-done
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+		t.Fatalf("unexpected pump error: %v", runErr)
+	}
+
+	// The successor acquires immediately: shutdown released the lock rather
+	// than leaving it to expire after the 30s TTL.
+	result, err := transport.TryAcquire(t.Context(), domain, stream, consumer, "successor", 30*time.Second)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.Acquired, "the lock should be free after pump shutdown, not held until TTL expiry")
 }

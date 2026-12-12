@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"time"
 
 	"github.com/meschbach/pgcqrs/pkg/ipc"
@@ -32,6 +33,47 @@ type ViewConnectivity struct {
 // without importing downstream projection packages.
 type ViewFeature interface {
 	ViewConnectivity() ViewConnectivity
+}
+
+// LockConnectivity describes how a Transport exposes consumer locks for
+// indexer pumps. Exactly one of the backends is set: Memory indicates locks
+// are served in-process by the transport; a non-nil GRPC connection points at
+// the remote lock service. A transport exposing neither cannot back a pump.
+type LockConnectivity struct {
+	// GRPC is the remote connection backing the consumer lock service.
+	// Non-nil for remote transports.
+	GRPC *grpc.ClientConn
+	// Memory indicates locks are served in-process by the transport.
+	Memory bool
+}
+
+// LockWireFeature is implemented by transports that can back indexer pumps
+// needing consumer locks. The accessor only returns v1-level types so the
+// interface can live in pkg/v1 without importing the indexer foundation.
+type LockWireFeature interface {
+	LockConnectivity() LockConnectivity
+}
+
+// SemanticSearchConnectivity describes how a Transport exposes semantic-search
+// store and query services. Memory indicates that the System owns an in-process
+// vector backend. A non-nil GRPC connection points at the co-hosted pgcqrs
+// listener by default.
+type SemanticSearchConnectivity struct {
+	GRPC   *grpc.ClientConn
+	Memory bool
+}
+
+// SemanticSearchFeature is implemented by transports that can expose
+// semantic-search services. The override endpoint is resolved before this
+// feature is consulted, so an override can serve query-only HTTP hosts.
+type SemanticSearchFeature interface {
+	SemanticSearchConnectivity() SemanticSearchConnectivity
+}
+
+// SemanticSearchServiceURL reports the client endpoint override for a dedicated
+// semantic-search service. It is distinct from the service's vector-store URL.
+func SemanticSearchServiceURL() string {
+	return os.Getenv("PGCQRS_SEMANTIC_SEARCH_SERVICE_URL")
 }
 
 // Transport defines the interface for different communication mechanisms (e.g. memory, HTTP, gRPC).

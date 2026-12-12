@@ -14,6 +14,7 @@ import (
 	"github.com/meschbach/pgcqrs/pkg/ipc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 )
 
@@ -169,6 +170,60 @@ func TestGrpcConsumerLock_WaitForLock_BlocksUntilReleased(t *testing.T) {
 	}
 }
 
+// TestGrpcConsumerLock_WaitForGrant_AcquiresAfterPriorRelease guards the
+// lost-wakeup window in WaitForLock: the holder can release after WaitForLock's
+// initial TryAcquire but before waitForGrant subscribes. At that point the lock
+// is already free and no future release notification will arrive, so
+// waitForGrant must attempt acquisition itself after subscribing instead of
+// waiting for an event that was never delivered.
+func TestGrpcConsumerLock_WaitForGrant_AcquiresAfterPriorRelease(t *testing.T) {
+	t.Parallel()
+	pool := testPool(t)
+	ctx := t.Context()
+
+	domain := faker.Word()
+	stream := faker.Word()
+	consumer := faker.Word()
+	holder1 := faker.Word()
+	holder2 := faker.Word()
+
+	createStreamForLockTest(ctx, t, pool, domain, stream)
+
+	lockService := &grpcConsumerLock{
+		consumerStore: storage2.NewConsumerStore(pool),
+		bus:           newBus(),
+	}
+
+	// holder1 acquires the lock.
+	req1 := &ipc.WaitForLockRequest{
+		Events: &ipc.DomainStream{
+			Domain: domain,
+			Stream: stream,
+		},
+		Consumer:   consumer,
+		Holder:     holder1,
+		TtlSeconds: 30,
+	}
+	stream1 := &mockLockGrantedStream{ctx: ctx}
+	require.NoError(t, lockService.WaitForLock(req1, stream1))
+
+	// Release directly through the store: this frees the lock without emitting
+	// a release event, reproducing the window where a waiter arrives after the
+	// release that WaitForLock's initial TryAcquire missed.
+	_, err := lockService.consumerStore.Release(ctx, domain, stream, consumer, holder1)
+	require.NoError(t, err)
+
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	stream2 := &mockLockGrantedStream{ctx: waitCtx}
+	err = lockService.waitForGrant(waitCtx, stream2, domain, stream, consumer, holder2, 30*time.Second, trace.SpanFromContext(waitCtx))
+	require.NoError(t, err)
+	sent := stream2.Snapshot()
+	require.Len(t, sent, 1)
+	assert.Equal(t, int64(0), sent[0].Position, "fresh consumer should have position 0")
+}
+
 func TestGrpcConsumerLock_LockLost_PushOnRelease(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t)
@@ -293,14 +348,14 @@ func TestGrpcConsumerLock_TryAcquire_ConflictReturnsSentinel(t *testing.T) {
 
 	// holder1 acquires
 	_, err := lockService.TryAcquire(ctx, &ipc.TryAcquireIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder1, TtlSeconds: 30,
 	})
 	require.NoError(t, err)
 
 	// holder2 conflicts
 	out, err := lockService.TryAcquire(ctx, &ipc.TryAcquireIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder2, TtlSeconds: 30,
 	})
 	require.NoError(t, err)
@@ -329,7 +384,7 @@ func TestGrpcConsumerLock_WaitForLock_ReturnsStoredPosition(t *testing.T) {
 
 	// Set position via heartbeat (requires lock held)
 	acquireOut, err := lockService.TryAcquire(ctx, &ipc.TryAcquireIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder, TtlSeconds: 30,
 	})
 	require.NoError(t, err)
@@ -340,7 +395,7 @@ func TestGrpcConsumerLock_WaitForLock_ReturnsStoredPosition(t *testing.T) {
 
 	// Release and re-acquire via WaitForLock
 	_, err = lockService.Release(ctx, &ipc.ReleaseIn{
-		Events: &ipc.DomainStream{Domain: domain, Stream: stream},
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
 		Consumer: consumer, Holder: holder,
 	})
 	require.NoError(t, err)
@@ -407,9 +462,9 @@ func TestGrpcConsumerLock_WaitForLock_BlocksUntilReleased_PropagatesPosition(t *
 
 	// holder1 releases
 	_, err = lockService.Release(ctx, &ipc.ReleaseIn{
-		Events:     &ipc.DomainStream{Domain: domain, Stream: stream},
-		Consumer:   consumer,
-		Holder:     holder1,
+		Events:   &ipc.DomainStream{Domain: domain, Stream: stream},
+		Consumer: consumer,
+		Holder:   holder1,
 	})
 	require.NoError(t, err)
 

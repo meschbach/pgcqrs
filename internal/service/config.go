@@ -11,11 +11,45 @@ import (
 
 // Config represents the service configuration.
 type Config struct {
-	Telemetry    observability.Config
-	Storage      internal.Storage    `json:"storage"`
-	Listener     *ListenerConfig     `json:"listener,omitempty"`
-	GRPCListener *GRPCListenerConfig `json:"grpc-listener,omitempty"`
-	OpsListener  *OpsListenerConfig  `json:"ops-listener,omitempty"`
+	Telemetry      observability.Config
+	Storage        internal.Storage     `json:"storage"`
+	SemanticSearch SemanticSearchConfig `json:"semantic-search"`
+	Listener       *ListenerConfig      `json:"listener,omitempty"`
+	GRPCListener   *GRPCListenerConfig  `json:"grpc-listener,omitempty"`
+	OpsListener    *OpsListenerConfig   `json:"ops-listener,omitempty"`
+}
+
+// SemanticSearchConfig configures co-hosted semantic-search services. The
+// subsystem is off unless explicitly enabled with a store URL.
+type SemanticSearchConfig struct {
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url"`
+}
+
+// ApplyEnv applies semantic-search environment overrides on top of the
+// configured values. Invalid boolean values leave the existing setting alone.
+func (c *SemanticSearchConfig) ApplyEnv() {
+	if value := pkg.EnvOrDefault("PGCQRS_SEMANTIC_SEARCH_ENABLED", ""); value != "" {
+		if enabled, err := strconv.ParseBool(value); err == nil {
+			c.Enabled = enabled
+		}
+	}
+	if value := pkg.EnvOrDefault("PGCQRS_SEMANTIC_SEARCH_STORE_URL", ""); value != "" {
+		c.URL = value
+	}
+}
+
+// Activated reports whether semantic-search services should be registered.
+func (c *SemanticSearchConfig) Activated() bool {
+	return c.Enabled && c.URL != ""
+}
+
+// runtimeDSN prepends postgres:// to scheme-less semantic-search.url, matching
+// core PGCQRS_STORAGE_POSTGRES_URL and migrator pgx:// handling. The value
+// must NOT already contain a postgres:// scheme (it would double-prepend);
+// known cleanup deferred to a configuration update.
+func (c SemanticSearchConfig) runtimeDSN() string {
+	return "postgres://" + c.URL
 }
 
 // LoadDefaults populates the configuration with default values.

@@ -112,6 +112,8 @@ go test -tags testcontainers_pg -timeout 30s -count 1 -v ./internal/service/stor
   - **Memory transport**: In-process, no network
   - **HTTP transport**: REST API over HTTP
   - **gRPC transport**: gRPC with bidirectional streaming
+- Required setup, the run-unique `PGCQRS_TEST_APP_BASE` isolation convention, and the
+  resume/handoff scenarios the suite guards are documented in `docs/system-tests.md`
 - Requires running service (via `./dev.sh services` or `docker-up.sh`)
 - Validates transport-agnostic behavior
 
@@ -275,8 +277,15 @@ Both are automatically run via `./dev.sh up` when the system tests stage execute
 ### Database Migrations
 
 ```bash
-# Run migrations (requires CFG_PRIMARY env var pointing to config file)
-./migrator primary
+# Run primary migrations (requires CFG_PRIMARY env var pointing to config file)
+./migrator primary up
+./migrator primary down
+./migrator primary version
+
+# Run semantic-search vector migrations (uses PGCQRS_SEMANTIC_SEARCH_STORE_URL or --url)
+./migrator vector up
+./migrator vector down
+./migrator vector version
 ```
 
 ## Code Style Guidelines
@@ -287,6 +296,8 @@ Both are automatically run via `./dev.sh up` when the system tests stage execute
 - **Testing**: Always test code changes before presenting them
 - **Git**: Do NOT use the `git` command (per GEMINI.md)
 - **Protocol Design**: Use relative times (e.g., `ttl_seconds`, `timeout_ms`) instead of absolute timestamps in gRPC messages to avoid clock skew issues between client and server. Absolute timestamps are acceptable for logging and metrics.
+- **Superseded code**: Before discarding a superseded implementation (e.g., a stub predating a shared foundation), mine it for patterns worth promoting — reusable helpers, cleaner idioms, or API shapes that resolve open design questions. Promote or consciously reject each candidate, and record the call in the relevant OpenSpec design. The same discipline applies prospectively: mine sibling frameworks' host-facing surface before inventing new surface (see "Examples and Host-Facing API Quality").
+- **OpenSpec proposals**: keep operator surface (what users run) and extension points (what clients implement or compose — plugin contracts, pump options, wire interfaces); internal mechanics (table DDL, tool identities, in-module assembly names) demote to `design.md`.
 
 ### Go Formatting
 
@@ -340,6 +351,16 @@ Order: stdlib, external dependencies, internal packages.
 - **Variables**: CamelCase, e.g., `ctx`, `err`, `harness`
 - **Constants**: PascalCase or SCREAMING_SNAKE_CASE
 - **Interfaces**: Often end with `-er`, e.g., `Transport`, `QueryResults`
+
+### File Naming
+
+Name Go files for their domain concept and responsibility — the name alone should tell you what the file contains and how it relates to the domain:
+
+- Good: `connection.go`, `plugin.go`, `pgstore.go`, `reduce_context.go`, `doc.go`
+- Avoid generic buckets: `types.go`, `utils.go`, `helpers.go`, `common.go` — they say nothing about the domain and become dumping grounds
+- When a file has a generic name, split or rename it by what its contents *are* in the domain; `pkg/indexer/views/` is the model (`handler.go`, `entity.go`, `key.go`, `result.go`, `pgstore.go` — one concept per file)
+- Keep sibling frameworks' responsibilities parallel so a reader of one can find the equivalent concept in the other without relearning the design; filenames may differ when the public concepts differ
+- Record the role mapping explicitly: `views/client.go` ↔ `semanticsearch/worker.go` for pump-backed client lifecycle, and `views/indexer.go` ↔ `workerIndexer` in `semanticsearch/worker.go` for `query2` registration
 
 ### Code Quality
 
@@ -499,6 +520,8 @@ func ExampleFunction(ctx context.Context) {
 }
 ```
 
+- **New changes carry both traces and metrics as objectives**: when planning or proposing a change, include observability requirements (spans covering the processing path, metrics attributable to the component's identity) alongside the functional ones — not as afterthoughts.
+
 ### Project Structure
 
 - `pkg/` - Public API packages (v1, query2, service)
@@ -530,22 +553,49 @@ Configuration is typically JSON-based. See `deploy/integration-tests/primary.jso
 - `PGCQRS_TEST_URL` - URL for integration tests
 - `PGCQRS_TEST_APP_BASE` - App base name for tests
 
-<!-- OCR:START -->
-## Open Code Review Instructions
+## Examples and Host-Facing API Quality
 
-These instructions are for AI assistants handling code review in this project.
+Examples and host-facing API surface are acceptance criteria, not afterthoughts. A shipped framework
+once revealed — only at cleanup time — an example three times the size of its sibling's, full of
+boilerplate the sibling had already solved. These expectations exist so the next framework change
+surfaces that at design time instead.
 
-Always open `.ocr/skills/SKILL.md` when the request:
-- Asks for code review, PR review, or feedback on changes
-- Mentions "review my code" or similar phrases
-- Wants multi-perspective analysis of code quality
-- Asks to map, organize, or navigate a large changeset
+### Examples are teaching instruments
 
-Use `.ocr/skills/SKILL.md` to learn:
-- How to run the 8-phase review workflow
-- How to generate a Code Review Map for large changesets
-- Available reviewer personas and their focus areas
-- Session management and output format
+- An example demonstrates the existing tools; it does not justify new surface. When an example needs
+  machinery a sibling framework already provides, that is a finding against the framework — fix the
+  framework, not the example.
+- Every line in an example should do example work: domain data, wiring a real host would make, and
+  output. Boilerplate a host can avoid is a framework gap.
+- Prefer the simplest honest expression. A named function with comments in the example beats a new
+  framework helper only an example would use.
 
-Keep this managed block so `ocr init` can refresh the instructions.
-<!-- OCR:END -->
+### Sibling parity is a design-time requirement
+
+- Before adding host-facing API to one indexer framework, enumerate the equivalent surface in the
+  sibling frameworks (`pkg/indexer/views`, `pkg/indexer/semanticsearch`) and record adopt/reject per
+  capability in the change's design. Structural parallelism (file layout, adapter roles) does not
+  substitute for experiential parallelism (what a host must write).
+- The worked example belongs at design time, sequenced with the API, not after it: the user redlines
+  the example's shape before implementation freezes the API. A proposal for host-facing API states
+  the bar measurably — expected example size against the sibling's example.
+
+### Qualitative acceptance is written down
+
+- "Simple and easy to understand" is only enforceable if the proposal says what that means.
+  Proposals for host-facing changes carry the criteria explicitly, and the verify step checks them.
+- Host-facing API shape and user-visible rituals are user decisions. Flag them for sign-off in the
+  proposal or design; do not record them as decided after the fact.
+
+### Verification smells
+
+Treat each of these as a finding to resolve or record in the design, not a style nit:
+
+- A transport or wiring `switch` in an example or host binary where a sibling resolves it via a
+  transport feature (`v1.ViewConnectivity`, `views.With`).
+- Errors distinguished by string comparison rather than typed errors or sentinels.
+- Hand-rolled polling loops duplicating a sibling primitive (`views.UntilVersion`, store-owned
+  position reporting).
+- Locks guarding paths the framework already serializes (plugin `HandleEvent` is one event at a
+  time, in stream order).
+- Workaround events burned to accommodate a position or ID convention — fix the convention.

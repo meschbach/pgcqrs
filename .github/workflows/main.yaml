@@ -34,7 +34,7 @@ jobs:
           docker run --publish 5432:5432 --name pg -e POSTGRES_PASSWORD=mysecretpassword --detach postgres
           timeout 60s sh -c 'until docker ps | grep pg | grep -q Up; do echo "Waiting for postgres to be healthy..."; sleep 2; done'
           sleep 5
-          CFG_PRIMARY=$PWD/deploy/integration-tests/primary.json ./migrator primary
+          CFG_PRIMARY=$PWD/deploy/integration-tests/primary.json ./migrator primary up
           CFG_PRIMARY=$PWD/deploy/integration-tests/primary.json ./integration-tests.sh
       - name: Upload integration test diagnostics
         if: failure() || cancelled()
@@ -117,6 +117,16 @@ jobs:
           tags: |
             meschbach/pgcqrs:${{ steps.version.outputs.tag }}
             ghcr.io/${{ github.repository }}:${{ steps.version.outputs.tag }}
+      - name: Build and push semantic-search
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: "linux/amd64,linux/arm64"
+          file: cmd/semantic-search/Dockerfile
+          push: true
+          tags: |
+            meschbach/pgcqrs-semantic-search:${{ steps.version.outputs.tag }}
+            ghcr.io/${{ github.repository }}-semantic-search:${{ steps.version.outputs.tag }}
       - name: Push version tag
         run: |
           git config user.name "GitHub Actions"

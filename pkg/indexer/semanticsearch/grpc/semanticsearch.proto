@@ -1,0 +1,109 @@
+syntax = "proto3";
+package semanticsearch.v1;
+option go_package = "github.com/meschbach/pgcqrs/pkg/indexer/semanticsearch/grpc";
+
+// View-specialized store RPC. The client pump owns the PGCQRS consumer lock
+// and calls this once per handled event, like views.PGStore.Persist. The
+// consumer name is derived from scope on both sides and is not sent.
+// Both client and service derive the consumer name as
+// semanticsearch-<domain>.<stream>.<index> from IndexScope.
+service SemanticSearchStore {
+  rpc ApplyMutations(ApplyMutationsRequest) returns (ApplyMutationsResponse);
+}
+
+// Read/search API, views-consumer-like. The service derives the consumer name
+// as semanticsearch-<domain>.<stream>.<index> from IndexScope on every request;
+// clients derive the same name and never send it on the wire.
+service SemanticSearchQuery {
+  rpc Search(SearchRequest) returns (SearchResponse);
+  rpc Version(VersionRequest) returns (VersionResponse);
+}
+
+// IndexScope carries the {domain, stream, index} triple from which both the
+// client and the service derive the consumer name
+// semanticsearch-<domain>.<stream>.<index>. The name is not a wire field.
+message IndexScope {
+  string domain = 1;
+  string stream = 2;
+  string index  = 3;
+}
+
+message Encoding {
+  string encoder   = 1; // v1: BYO label; service validates storage constraints, not semantics
+  uint32 dimension = 2; // positive logical dimension; equals vector length, pads to smallest fixed table
+}
+
+message ApplyMutationsRequest {
+  IndexScope scope   = 1;
+  int64      event_id = 2;
+
+  oneof outcome {
+    EmbeddingMutations mutations = 3;
+    Skip               skip      = 4;
+  }
+}
+
+message ApplyMutationsResponse {
+  int64 last_indexed_event_id = 1;
+}
+
+message EmbeddingMutations {
+  // One source event may affect multiple keys (1:1 common, 1:N allowed).
+  repeated Upsert upserts = 1;
+  repeated Delete deletes = 2;
+}
+
+message Upsert {
+  string         key      = 1; // opaque to service; meaningful to worker/client
+  Encoding       encoding = 2;
+  repeated float vector   = 3; // packed proto3 float32
+  string         text     = 4;
+  bytes          metadata_json = 5; // JSON object
+}
+
+message Delete {
+  string   key      = 1;
+  Encoding encoding = 2;
+}
+
+message Skip {
+  string reason = 1;
+}
+
+enum SearchStatus {
+  SEARCH_STATUS_OK      = 0;
+  SEARCH_STATUS_STALE   = 1;
+  SEARCH_STATUS_TIMEOUT = 2;
+}
+
+message SearchRequest {
+  IndexScope     scope        = 1;
+  Encoding       encoding     = 2;
+  repeated float query_vector = 3; // required in v1; BYO vector
+  int32          top_k        = 4; // non-negative; zero selects service default
+  optional float min_score    = 5;
+  bytes          predicates_json = 6; // JSON object containment filter
+  int64          until_version = 7; // wait for last_indexed_event_id >= version
+  int64          timeout_ms    = 8; // non-negative relative wait budget; zero disables waiting
+  int64          after_version = 9; // report Stale when behind, without waiting; ignored when until_version is set
+}
+
+// A timeout_ms of 0 disables waiting rather than the until_version check: a
+// satisfied target returns OK, while an unsatisfied target returns Timeout.
+message SearchResponse {
+  repeated SearchResult results = 1;
+  Encoding              encoding = 2;
+  int64                 last_indexed_event_id = 3;
+  SearchStatus          status   = 4;
+}
+
+message SearchResult {
+  int64  event_id = 1;
+  string key      = 2;
+  string text     = 3;
+  bytes  metadata_json = 4;
+  float  score    = 5;
+}
+
+message VersionRequest { IndexScope scope = 1; }
+message VersionResponse { int64 last_indexed_event_id = 1; }

@@ -117,16 +117,16 @@ func TestAfterWithMultipleKinds(t *testing.T) {
 	kind1 := kindUniverse.Next()
 	kind2 := kindUniverse.Next()
 
-	// Submit events of both kinds interleaved
-	stream.MustSubmit(ctx, kind1, &afterTestEvent{Value: "a"}) // ID 0
-	stream.MustSubmit(ctx, kind2, &afterTestEvent{Value: "b"}) // ID 1
-	stream.MustSubmit(ctx, kind1, &afterTestEvent{Value: "c"}) // ID 2
-	stream.MustSubmit(ctx, kind2, &afterTestEvent{Value: "d"}) // ID 3
+	// Submit events of both kinds interleaved; event IDs are 1-based.
+	stream.MustSubmit(ctx, kind1, &afterTestEvent{Value: "a"}) // ID 1
+	stream.MustSubmit(ctx, kind2, &afterTestEvent{Value: "b"}) // ID 2
+	stream.MustSubmit(ctx, kind1, &afterTestEvent{Value: "c"}) // ID 3
+	stream.MustSubmit(ctx, kind2, &afterTestEvent{Value: "d"}) // ID 4
 
-	// Query for kind1 after event ID 1 should get event ID 2 only
+	// Query for kind1 after event ID 2 should get event ID 3 only
 	var results []*v1.Envelope
 	q := NewQuery(stream)
-	q.After(1)
+	q.After(2)
 	q.OnKind(kind1).Each(func(_ context.Context, env v1.Envelope, _ json.RawMessage) error {
 		results = append(results, &env)
 		return nil
@@ -135,6 +135,6 @@ func TestAfterWithMultipleKinds(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, results, 1)
 	if len(results) == 1 {
-		assert.Equal(t, int64(2), results[0].ID)
+		assert.Equal(t, int64(3), results[0].ID)
 	}
 }

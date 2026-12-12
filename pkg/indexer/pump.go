@@ -28,7 +28,8 @@ type Pump[L Lock] struct {
 }
 
 type pumpOptions struct {
-	ttl time.Duration
+	ttl      time.Duration
+	consumer string
 }
 
 // Option configures the Pump.
@@ -37,6 +38,24 @@ type Option func(*pumpOptions)
 // WithTTL sets the consumer lock TTL. Defaults to 30 seconds.
 func WithTTL(ttl time.Duration) Option {
 	return func(o *pumpOptions) { o.ttl = ttl }
+}
+
+// WithConsumer sets the consumer name — the lock partition and position key —
+// independently of the holder identity. When unset, the pump preserves today's
+// behavior of using the holder name as the consumer, so existing callers are
+// unaffected.
+func WithConsumer(name string) Option {
+	return func(o *pumpOptions) { o.consumer = name }
+}
+
+// consumerName resolves the consumer name for lock acquisition: the explicitly
+// pinned name when WithConsumer was provided, otherwise the holder (the
+// historical consumer==holder behavior).
+func (p *Pump[L]) consumerName() string {
+	if p.opts.consumer != "" {
+		return p.opts.consumer
+	}
+	return p.holder
 }
 
 // NewPump creates a new Pump with the given Wire, Indexer, and holder identity.
@@ -185,11 +204,18 @@ func (p *Pump[L]) runPumpTick(ctx context.Context, domain, stream string) (retry
 	p.setState(ctx, PumpStateAcquiring, nil)
 
 	// Acquire consumer lock and get position
-	lock, lockPosition, heartbeatInterval, err := p.wire.WaitForLock(ctx, domain, stream, p.holder, p.holder, p.opts.ttl)
+	lock, lockPosition, heartbeatInterval, err := p.wire.WaitForLock(ctx, domain, stream, p.consumerName(), p.holder, p.opts.ttl)
 	if err != nil {
 		return true, err
 	}
-	defer func() { retErr = errors.Join(retErr, lock.Release(ctx)) }()
+	// Release on a context that survives cancellation: at shutdown ctx is
+	// already canceled, but the lock release must still go through — a
+	// lingering lock would block the next instance for a full TTL.
+	defer func() {
+		releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelRelease()
+		retErr = errors.Join(retErr, lock.Release(releaseCtx))
+	}()
 
 	// Clamp heartbeat interval to never exceed TTL
 	if heartbeatInterval > p.opts.ttl {

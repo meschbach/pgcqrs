@@ -574,26 +574,31 @@ func (g *grpcConsumerLock) WaitForLock(req *ipc.WaitForLockRequest, stream grpc.
 	return g.waitForGrant(ctx, stream, req.Events.Domain, req.Events.Stream, req.Consumer, req.Holder, ttl, span)
 }
 
-// waitForGrant blocks until the lock is acquired or the context is canceled,
-// retrying acquisition whenever a release notification arrives.
+// waitForGrant blocks until the lock is acquired or the context is canceled.
+// It subscribes to release notifications *before* attempting acquisition: a
+// holder may release between WaitForLock's initial TryAcquire and this
+// subscription, and a release delivered before subscribing is never replayed.
+// Acquiring after the subscription closes that window — if the lock is already
+// free the attempt succeeds, otherwise any later release signals releaseCh.
 func (g *grpcConsumerLock) waitForGrant(ctx context.Context, stream grpc.ServerStreamingServer[ipc.LockGranted], domain, streamName, consumer, holder string, ttl time.Duration, span trace.Span) error {
 	releaseCh := make(chan struct{}, 1)
 	unsub := g.subscribeToRelease(domain, streamName, consumer, releaseCh)
 	defer unsub()
 
 	for {
+		result, err := g.acquireLock(ctx, domain, streamName, consumer, holder, ttl, span)
+		if err != nil {
+			return err
+		}
+		if result.Acquired {
+			return g.grantLock(stream, result.Position, ttl)
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-releaseCh:
-			result, err := g.acquireLock(ctx, domain, streamName, consumer, holder, ttl, span)
-			if err != nil {
-				return err
-			}
-			if result.Acquired {
-				return g.grantLock(stream, result.Position, ttl)
-			}
-			// Still not acquired, continue waiting
+			// A lock for this consumer was released; retry acquisition above.
 		}
 	}
 }

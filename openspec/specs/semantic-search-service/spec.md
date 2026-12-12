@@ -1,10 +1,9 @@
-# Spec Delta
+# semantic-search-service Specification
 
 ## Purpose
-
 Defines a deployable view-specialized semantic-search service that owns vectorized storage and serves store/search/version gRPC APIs while worker clients own the PGCQRS pump and consumer lock.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Semantic-search service owns vector storage and query APIs
 The service SHALL expose `SemanticSearchStore.ApplyMutations` and `SemanticSearchQuery.Search`/`Version` only. It SHALL NOT own the PGCQRS pump, consumer lock, worker lease, or task stream; those are client-side view-engine concerns. Vector state SHALL live in a separate vector database.
@@ -104,15 +103,15 @@ The semantic-search schema SHALL be created in a fresh or explicitly unwound vec
 - **THEN** no legacy vectors, encoders, or positions are imported and the operator uses a fresh or unwound database
 
 ### Requirement: Schema migrations are command-owned
-The `semanticsearch/migrations` package SHALL own the VectorChord schema via embedded migrations applied
-by the `./migrator vector` command with a DDL-capable DSN, not by service startup or
-`vectorpg.PostgresStore` with the runtime app DSN. State SHALL be current-only with no history,
-tombstones, or background vacuum; deletes SHALL be immediate. One migration set SHALL be owned per
-vector database.
+`semanticsearch/migrations` SHALL own the VectorChord schema via embedded migrations applied by `./migrator vector` with a DDL-capable credential, not at service startup or by `vectorpg.PostgresStore` with a runtime DML credential (distinct per phase). State is current-only (no history, tombstones, or background vacuum); deletes are immediate. One migration set per vector database.
 
 #### Scenario: Migrator applies schema on deploy
-- **WHEN** an operator runs `./migrator vector up` with a DDL-capable vector database URL
+- **WHEN** an operator runs `./migrator vector up` with a DDL-capable vector-store endpoint
 - **THEN** it applies the embedded vector migrations without requiring user-created DDL
+
+#### Scenario: Store endpoint form matches core
+- **WHEN** an operator configures the vector-store endpoint for migrator or service
+- **THEN** it uses scheme-less `user:pass@host:port/db?sslmode=disable` matching core `PGCQRS_STORAGE_POSTGRES_URL` (service prepends `postgres://`, migrator `pgx://`); full `postgres://`/`postgresql://` DSN acceptance is deferred
 
 #### Scenario: Down migration unwinds the vector schema
 - **WHEN** an operator runs `./migrator vector down`

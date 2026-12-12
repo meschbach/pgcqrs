@@ -358,3 +358,36 @@ func TestQueryHandlerMissingIndexReportsVersionConstraints(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
 }
+
+func TestMinScorePresenceAndZero(t *testing.T) {
+	t.Parallel()
+
+	store := vector.NewMemoryStore()
+	handler := NewQueryHandler(store, NewNotifierRegistry())
+	index := testIndex("min-score-presence")
+	encoding := vector.Encoding{Encoder: "byo", Dimension: 2}
+	require.NoError(t, store.Apply(t.Context(), index, 1, &vector.Mutations{
+		Upserts: []vector.Upsert{
+			{Key: "pos", Encoding: encoding, Vector: []float32{1, 0}},
+			{Key: "zero", Encoding: encoding, Vector: []float32{0, 1}},
+			{Key: "neg", Encoding: encoding, Vector: []float32{-1, 0}},
+		},
+	}))
+
+	// unset min_score applies no threshold
+	unset, err := handler.Search(t.Context(), searchRequest(index, nil))
+	require.NoError(t, err)
+	assert.Len(t, unset.GetResults(), 3)
+
+	// explicit min_score=0 excludes negative-cosine results (req.MinScore != nil)
+	zero := float32(0)
+	withZero, err := handler.Search(t.Context(), searchRequest(index, func(req *semanticsearchgrpc.SearchRequest) {
+		req.MinScore = &zero
+	}))
+	require.NoError(t, err)
+	require.Len(t, withZero.GetResults(), 2)
+	for _, result := range withZero.GetResults() {
+		assert.NotEqual(t, "neg", result.GetKey())
+		assert.GreaterOrEqual(t, result.GetScore(), float32(0))
+	}
+}

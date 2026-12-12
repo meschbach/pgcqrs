@@ -15,6 +15,11 @@ var PhysicalDimensions = [...]int{384, 768, 1024, 2560, 4096}
 // DefaultTopK is used when a search asks for a non-positive limit.
 const DefaultTopK = 10
 
+// NoMinScore disables min-score filtering: it is supplied when a request omits
+// optional min_score. A score is filtered when score < minScore; NoMinScore is
+// below any finite cosine, so unset min_score applies no threshold.
+const NoMinScore float32 = -math.MaxFloat32
+
 // PhysicalDimension selects the smallest fixed physical dimension that can
 // hold the given logical dimension. Non-positive dimensions are validation
 // errors; dimensions above 4096 are unsupported.

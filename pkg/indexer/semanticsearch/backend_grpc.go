@@ -87,7 +87,7 @@ func buildSearchRequest(
 		PredicatesJson: predicates,
 		AfterVersion:   cfg.after,
 	}
-	if cfg.minScore != 0 {
+	if cfg.hasMinScore {
 		request.MinScore = &cfg.minScore
 	}
 	if cfg.hasUntil {

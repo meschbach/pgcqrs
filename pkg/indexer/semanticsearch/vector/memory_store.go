@@ -263,7 +263,7 @@ func memoryResultFor(
 		return SearchResult{}, false
 	}
 	score := CosineSimilarity(query, document.vector)
-	if minScore > 0 && score < minScore {
+	if score < minScore {
 		return SearchResult{}, false
 	}
 	if !MetadataContains(predicates, document.metadata) {

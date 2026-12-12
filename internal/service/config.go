@@ -44,6 +44,10 @@ func (c *SemanticSearchConfig) Activated() bool {
 	return c.Enabled && c.URL != ""
 }
 
+// runtimeDSN prepends postgres:// to scheme-less semantic-search.url, matching
+// core PGCQRS_STORAGE_POSTGRES_URL and migrator pgx:// handling. The value
+// must NOT already contain a postgres:// scheme (it would double-prepend);
+// known cleanup deferred to a configuration update.
 func (c SemanticSearchConfig) runtimeDSN() string {
 	return "postgres://" + c.URL
 }

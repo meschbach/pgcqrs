@@ -390,7 +390,7 @@ func buildSearchQuery(
 		WHERE v.encoding_id = $1`, table)
 	args = []any{encodingID, queryVector}
 	next := 3
-	if minScore > 0 {
+	if minScore != vector.NoMinScore {
 		statement += fmt.Sprintf(" AND 1 - (v.vector <=> $2::vector) >= $%d", next)
 		args = append(args, minScore)
 		next++

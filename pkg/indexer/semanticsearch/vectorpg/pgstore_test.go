@@ -28,7 +28,7 @@ func TestBuildSearchQueryFiltersAndRanking(t *testing.T) {
 
 func TestBuildSearchQueryDefaults(t *testing.T) {
 	t.Parallel()
-	statement, args, err := buildSearchQuery("768", 1, "[1]", 0, nil, 0)
+	statement, args, err := buildSearchQuery("768", 1, "[1]", vector.NoMinScore, nil, 0)
 	require.NoError(t, err)
 	assert.NotContains(t, statement, "@>")
 	assert.NotContains(t, statement, ">= $3")

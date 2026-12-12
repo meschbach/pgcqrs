@@ -184,13 +184,14 @@ type searchOptionFunc func(*searchConfig)
 func (f searchOptionFunc) applySearch(c *searchConfig) { f(c) }
 
 type searchConfig struct {
-	topK       int
-	minScore   float32
-	predicates map[string]any
-	after      int64
-	until      int64
-	hasUntil   bool
-	timeout    time.Duration
+	topK        int
+	minScore    float32
+	hasMinScore bool
+	predicates  map[string]any
+	after       int64
+	until       int64
+	hasUntil    bool
+	timeout     time.Duration
 }
 
 // validate rejects negative limits and wait budgets before a request is sent.
@@ -209,9 +210,10 @@ func TopK(count int) SearchOption {
 	return searchOptionFunc(func(c *searchConfig) { c.topK = count })
 }
 
-// MinScore excludes results whose cosine similarity is below score.
+// MinScore excludes results whose cosine similarity is below score. Supplying
+// it (including score 0) applies a threshold; omitting it applies no filter.
 func MinScore(score float32) SearchOption {
-	return searchOptionFunc(func(c *searchConfig) { c.minScore = score })
+	return searchOptionFunc(func(c *searchConfig) { c.minScore = score; c.hasMinScore = true })
 }
 
 // Predicates adds a JSON-object containment filter over result metadata.

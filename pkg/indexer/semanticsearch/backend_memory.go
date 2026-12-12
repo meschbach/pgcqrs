@@ -13,7 +13,11 @@ import (
 
 // memoryBackend executes semantic-search operations against a shared in-process
 // VectorStore. It owns framework-side version waits because no service notifier exists.
-// The VectorStore is owned by the system or an explicit WithMemory option.
+// until_version waits re-check store.Position internally (10 ms interval);
+// callers never poll. This differs from the semantic-search service, which uses
+// service.NotifierRegistry; pure in-memory mode has no service. An in-memory
+// service runtime still uses service.NotifierRegistry. The VectorStore is owned
+// by the system or an explicit WithMemory option.
 type memoryBackend struct {
 	store VectorStore
 }
@@ -58,7 +62,7 @@ func (b *memoryBackend) Search(
 			Encoding:           encoding,
 		}, nil
 	}
-	results, err := b.store.Search(ctx, index, encoding, query, cfg.topK, cfg.minScore, cfg.predicates)
+	results, err := b.store.Search(ctx, index, encoding, query, cfg.topK, memoryMinScore(cfg), cfg.predicates)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +123,9 @@ func memorySearchStatus(
 }
 
 // waitForPosition implements framework-side version waits for in-process
-// stores; callers never poll. A zero budget checks the position once.
+// stores; callers never poll. It internally re-checks store.Position every
+// 10 ms until target is reached or timeout elapses (not service.NotifierRegistry).
+// A zero budget checks the position once.
 func waitForPosition(
 	ctx context.Context,
 	store VectorStore,
@@ -145,4 +151,13 @@ func waitForPosition(
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// memoryMinScore returns the min-score threshold for the in-process store:
+// vector.NoMinScore when min-score was not supplied, otherwise the configured value.
+func memoryMinScore(cfg searchConfig) float32 {
+	if !cfg.hasMinScore {
+		return vector.NoMinScore
+	}
+	return cfg.minScore
 }

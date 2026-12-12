@@ -18,7 +18,7 @@ import (
 // QueryStore is the storage contract required by the gRPC query handler.
 type QueryStore interface {
 	// Search returns current vectors in one encoding scope, ordered most-similar-first. Predicates
-	// use JSON-object containment and minScore excludes lower-scoring matches when positive.
+	// use JSON-object containment and results with score below minScore are excluded; vector.NoMinScore disables.
 	Search(
 		ctx context.Context,
 		index vector.Index,
@@ -266,7 +266,7 @@ func validateSearchRequest(req *semanticsearchgrpc.SearchRequest) error {
 
 func minScore(req *semanticsearchgrpc.SearchRequest) float32 {
 	if req.MinScore == nil {
-		return 0
+		return vector.NoMinScore
 	}
 	return req.GetMinScore()
 }

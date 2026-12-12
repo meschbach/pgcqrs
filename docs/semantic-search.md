@@ -31,6 +31,7 @@ details. For application code, start with `pkg/indexer/semanticsearch/doc.go` an
 - `until_version` waits are served by a process-local, index-scoped notifier. Deploy **one active
   search-service instance per index**: multi-replica `until_version` waits are unsupported and
   deferred. Extra worker replicas only provide standby/takeover through the PGCQRS consumer lock.
+  This notifier is **service-side**; see the pure in-memory exception below.
 - The store/query endpoint is **trusted-network only** in v1: any client that can reach it may call
   store and query RPCs, including `ApplyMutations`. There are no per-client credentials, per-method
   authorization, or split listeners. Authentication and authorization are a cross-cutting follow-up.
@@ -41,7 +42,10 @@ details. For application code, start with `pkg/indexer/semanticsearch/doc.go` an
 construction. The gRPC backend owns request/response shaping, gRPC status translation, and wire-level
 wait fields; the `v1.System` semantic-search subsystem owns the connection. The memory backend calls
 the shared in-process vector store, implements version waits in the framework because there is no service
-notifier, and never owns that store. Both clients own validation, spans/metrics, and lifecycle, and
+notifier, and never owns that store. In pure in-memory `memoryBackend` mode (no semantic-search service),
+`until_version` is satisfied by **internal 10 ms re-checks of `store.Position`** (`waitForPosition`),
+not `service.NotifierRegistry`; callers never poll. An in-memory **service runtime** (`service.Runtime`
+memory + gRPC) still uses `service.NotifierRegistry`. (Known cleanup candidate; behavior is unchanged.) Both clients own validation, spans/metrics, and lifecycle, and
 the seam is intentionally not public API. These are implementation notes, not operator choices:
 topology is still selected by the URLs and config described below.
 
@@ -134,7 +138,7 @@ Keep these three names distinct; none is an alias for another.
 |------|---------|-------------------------|
 | `PGCQRS_SERVICE_URL` (pgcqrs HTTP/gRPC service listener) | Workers and default gRPC query clients | Existing PGCQRS gRPC endpoint for pump, watch, and consumer lock, and the default semantic-search endpoint when co-hosted. Co-hosted clients need no semantic-specific override, but they still need the pgcqrs endpoint and its credentials/CAs as applicable. |
 | `PGCQRS_SEMANTIC_SEARCH_SERVICE_URL` | Clients only | Client endpoint override loaded by `v1.Config`, used to configure the `System`'s semantic-search subsystem before any client is created. It permits query-only clients on HTTP hosts (workers still require a pgcqrs memory/gRPC transport). The `System` owns and closes that connection, reusing `PGCQRS_GRPC_CA` TLS settings. Distinct from the service's store URL. |
-| `semantic-search.url` / `PGCQRS_SEMANTIC_SEARCH_STORE_URL` | Service and migrator only | Vector-store DSN. The migrator uses a DDL-capable DSN; runtime uses a DML-capable DSN; distinct credentials per phase are allowed. Never reuse the primary PGCQRS database URL. Same physical database server with a different schema is user-managed and is not implicitly supported. |
+| `semantic-search.url` / `PGCQRS_SEMANTIC_SEARCH_STORE_URL` | Service and migrator only | Vector-store endpoint. The migrator uses a DDL-capable credential; runtime uses a DML-capable credential; distinct credentials per phase are allowed. Never reuse the primary PGCQRS database URL. Same physical database server with a different schema is user-managed and is not implicitly supported. **Scheme-less** `user:pass@host:port/db?sslmode=disable`, matching core `PGCQRS_STORAGE_POSTGRES_URL`; service prepends `postgres://` and migrator `pgx://`. A full `postgres://`/`postgresql://` DSN is not currently accepted (it would double-prepend); full-DSN support is deferred to a future configuration update, consistent with core. |
 
 Example applications receive **no** store URL in any topology; they use service URLs only.
 
